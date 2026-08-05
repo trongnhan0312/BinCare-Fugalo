@@ -237,7 +237,11 @@ export function getBrowser(): Promise<Browser> {
         `Không thể khởi động trình duyệt. BinCare ưu tiên Google Chrome — nếu máy không có Chrome/Edge, hãy bật "Tự tải Chromium" trong Cài đặt hoặc cài Google Chrome (https://www.google.com/chrome/).${downloadPart} Chi tiết: ${msg}`
       )
     }
-    browser.on('disconnected', () => {
+    const currentBrowser = browser
+    currentBrowser.on('disconnected', () => {
+      // CHỈ reset khi đây vẫn là trình duyệt hiện tại — nếu một trình duyệt mới đã được khởi động
+      // (ví dụ ngay sau khi đóng chủ động để đổi chế độ ẩn/hiện), không được xóa tham chiếu của nó
+      if (browser !== currentBrowser) return
       browser = null
       browserPromise = null
       currentHeadless = true
@@ -254,6 +258,23 @@ export function getBrowser(): Promise<Browser> {
 /** Cho biết trình duyệt đang dùng có chạy ẩn (headless) hay không. */
 export function isCurrentBrowserHeadless(): boolean {
   return currentHeadless
+}
+
+/** Khi cài đặt "Chạy ẩn" hoặc "Chờ xác minh thủ công" thay đổi, đóng trình duyệt đang chạy nếu chế độ
+ *  cửa sổ (ẩn/hiện) thay đổi — để lần mở kế tiếp khởi động lại đúng chế độ mới mà không cần khởi động lại app.
+ *  `next` là cài đặt đã được hợp nhất (sau updateSettings). Trả về true nếu đã đóng. */
+export function closeBrowserIfHeadlessChanged(next: { headless: boolean; manualCaptcha: boolean }): boolean {
+  if (!browser) return false
+  // Khi bật "Chờ xác minh thủ công" thì bắt buộc hiện cửa sổ trình duyệt (giống logic lúc khởi động)
+  const wantHeadless = next.manualCaptcha ? false : next.headless
+  if (wantHeadless === currentHeadless) return false
+  void browser.close().catch(() => undefined)
+  // browser.on('disconnected') tự reset lại toàn bộ (có kiểm tra tham chiếu để không phá trình duyệt mới) —
+  // reset thêm ở đây cho chắc (nếu close không kích hoạt sự kiện)
+  browser = null
+  browserPromise = null
+  currentHeadless = true
+  return true
 }
 
 // ---------- Semaphore giới hạn số phiên đồng thời ----------

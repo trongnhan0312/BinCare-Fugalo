@@ -8,7 +8,7 @@ interface StatusBadgeProps {
 
 export function StatusBadge({ status, checkpointType }: StatusBadgeProps): JSX.Element {
   const meta = STATUS_META[status]
-  // Acc checkpoint hiển thị kèm loại: "Checkpoint 282" / "Checkpoint 952" (nếu đã phát hiện được)
+  // Acc checkpoint hiển thị kèm loại: "Checkpoint 282" / "Checkpoint 956" (nếu đã phát hiện được)
   const label = status === 'checkpoint' && checkpointType ? `Checkpoint ${checkpointType}` : meta.label
   return (
     <span

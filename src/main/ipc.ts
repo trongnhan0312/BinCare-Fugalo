@@ -8,6 +8,7 @@ import { applyActionResult, checkAccount, runAction, scanAccountInfo, STATUS_MES
 import {
   arrangeOpenContexts,
   closeAllOpenContexts,
+  closeBrowserIfHeadlessChanged,
   getOpenContextAccountIds,
   onOpenContextsChange,
   requestStopAll,
@@ -99,7 +100,7 @@ async function runChecks(accounts: Account[]): Promise<{ done: number; total: nu
         store.upsertAccount({
           ...cur,
           status: result.status,
-          checkpointType: result.checkpointType ?? null,
+          checkpointType: result.checkpointType ?? '282',
           lastCheck: Date.now(),
           error: result.status === 'unknown' ? result.message : undefined
         })
@@ -133,7 +134,7 @@ function persistCheckpointResult(id: string, result: ResolveCheckpointResult): v
   store.upsertAccount({
     ...cur,
     ...(result.status ? { status: result.status, lastCheck: Date.now() } : {}),
-    checkpointType: result.checkpointType ?? null,
+    checkpointType: result.checkpointType ?? '282',
     error: result.message
   })
 }
@@ -151,7 +152,7 @@ async function runLogin(acc: Account): Promise<LoginResult> {
         cookies: result.cookies,
         uid: cur.uid || cUserCookie?.value || '',
         status: result.ok ? 'live' : result.status ?? 'unknown',
-        checkpointType: result.checkpointType ?? null,
+        checkpointType: result.checkpointType ?? '282',
         lastCheck: Date.now(),
         error: result.ok ? undefined : result.message
       })
@@ -163,7 +164,7 @@ async function runLogin(acc: Account): Promise<LoginResult> {
       store.upsertAccount({
         ...cur,
         status: result.status ?? cur.status,
-        checkpointType: result.checkpointType ?? null,
+        checkpointType: result.checkpointType ?? '282',
         lastCheck: Date.now(),
         error: result.message
       })
@@ -308,7 +309,7 @@ export function registerIpc(): void {
       store.upsertAccount({
         ...cur,
         status: result.status,
-        checkpointType: result.checkpointType ?? null,
+        checkpointType: result.checkpointType ?? '282',
         lastCheck: Date.now(),
         error: result.status === 'unknown' ? result.message : undefined
       })
@@ -354,18 +355,6 @@ export function registerIpc(): void {
     )
     broadcast('login-progress', { done: total, total, current: null })
     return { done, total, ok }
-  })
-
-  // Giải checkpoint 282/952 — một acc
-  ipcMain.handle('accounts:resolveCheckpoint', async (_e, id: string): Promise<ResolveCheckpointResult> => {
-    resetStopAll()
-    const acc = store.getAccount(id)
-    if (!acc) return { ok: false, message: 'Không tìm thấy tài khoản' }
-    const proxy = acc.proxyId ? store.getProxy(acc.proxyId) ?? null : null
-    const result = await resolveCheckpoint(acc, proxy)
-    // Lưu loại checkpoint phát hiện được khi chưa giải xong (thành công/banned đã được cập nhật trong resolveCheckpoint)
-    persistCheckpointResult(id, result)
-    return result
   })
 
   // Giải checkpoint hàng loạt (chỉ các acc đang ở trạng thái checkpoint), có tiến trình
@@ -530,6 +519,14 @@ export function registerIpc(): void {
   ipcMain.handle('settings:get', (): Settings => store.getSettings())
   ipcMain.handle('settings:update', (_e, patch: Partial<Settings>): Settings => {
     const updated = store.updateSettings(patch)
+    // Đổi chế độ cửa sổ trình duyệt ("Chạy ẩn" / "Chờ xác minh thủ công") → đóng trình duyệt đang chạy
+    // nếu chế độ ẩn/hiện thay đổi, để lần mở kế tiếp dùng ngay chế độ mới (không cần khởi động lại app)
+    if (closeBrowserIfHeadlessChanged({ headless: updated.headless, manualCaptcha: updated.manualCaptcha })) {
+      store.addLog(
+        'info',
+        'Đã áp dụng thay đổi chế độ cửa sổ trình duyệt — trình duyệt sẽ được mở lại với chế độ mới ở lần thao tác kế tiếp.'
+      )
+    }
     // Chỉ sắp xếp lại khi cài đặt bố cục cửa sổ thực sự thay đổi
     if (patch.browserCols !== undefined || patch.browserRows !== undefined) {
       arrangeOpenContexts()

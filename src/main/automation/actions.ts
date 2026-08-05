@@ -72,6 +72,12 @@ const UID_DEAD_RE =
 const UID_CHECK_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
 
+// Tiêu đề trang KHÔNG phải hồ sơ người dùng thật: trang đăng nhập / tường checkpoint / trang khóa tài
+// khoản. Dùng để tránh nhận nhầm tường checkpoint (có thể có tiêu đề "Confirm Your Identity | Facebook")
+// thành hồ sơ live, đồng thời tránh check live profile có nút "upload photo" thành checkpoint 282.
+const NON_PROFILE_TITLE_RE =
+  /^(log in|login|facebook|đăng nhập|confirm your identity|verify your identity|confirm it'?s you|xác minh danh tính|xác nhận danh tính|khóa tài khoản|unlock your account|secure your account)/i
+
 /** Loại bỏ thẻ HTML/script/style khỏi HTML nhận về, trả về văn bản thuần để phân loại. */
 function htmlToText(html: string): string {
   return html
@@ -90,11 +96,21 @@ function htmlToText(html: string): string {
 }
 
 /**
- * Nhận diện loại checkpoint từ nội dung trang: 282 (xác minh danh tính / khóa tài khoản)
- * hoặc 952 (xác nhận đó là bạn / nhập mã xác minh). Trả về null nếu không xác định được.
+ * Nhận diện loại checkpoint từ nội dung trang: 282 (xác minh danh tính / khóa tài khoản) hoặc
+ * 956 (tài khoản nghi bị hack — yêu cầu đăng nhập bằng thiết bị từng dùng để mở khóa, không tự
+ * giải được). Trả về null nếu không xác định được.
  */
-export function detectCheckpointType(bodyText: string): '282' | '952' | null {
+export function detectCheckpointType(bodyText: string): '282' | '956' | null {
   const t = (bodyText ?? '').toLowerCase()
+  // 956: tài khoản bị nghi hack — Facebook khóa và bắt đăng nhập lại bằng thiết bị từng dùng.
+  // Phải kiểm tra TRƯỚC 282 vì trang này có thể chứa cụm chung như "khóa tài khoản".
+  if (
+    /đăng nhập bằng thiết bị|mở khóa tài khoản|đã khóa tài khoản của bạn|unlock your account|we('| ha)?ve locked your account|log in from a.*device|device you'?ve (previously )?(used|logged)|used to (access|log in to) this account|không thể so khớp thiết bị|cannot match the device|(can'?t|cannot|unable to) match.*(device|thiết bị)|safe to continue|not safe to continue|không an toàn (nếu|để) tiếp tục|been hacked|bị hack|secure your account|checkpoint\s*956/i.test(
+      t
+    )
+  ) {
+    return '956'
+  }
   // 282: xác minh danh tính / tạm khóa / tải giấy tờ tùy thân / video selfie
   if (
     /xác minh danh tính|xác nhận danh tính|confirm your identity|identity verification|identity confirmation|verify your identity|video selfie|video tự quay|upload.*(photo|id)|tải.*(ảnh|giấy tờ|cmnd|cccd)|giấy tờ tùy thân|account.*(locked|disabled)|tài khoản.*(tạm khóa|bị khóa)|checkpoint\s*282/.test(
@@ -102,14 +118,6 @@ export function detectCheckpointType(bodyText: string): '282' | '952' | null {
     )
   ) {
     return '282'
-  }
-  // 952: xác nhận đó là bạn / nhập mã / xác minh 2 bước
-  if (
-    /confirm it'?s you|xác nhận đó là bạn|enter the code|nhập mã|send.*code|gửi mã|two-step|two step|xác minh 2 bước|kiểm tra bảo mật|security check|checkpoint\s*952/.test(
-      t
-    )
-  ) {
-    return '952'
   }
   return null
 }
@@ -126,15 +134,23 @@ export async function detectStateByUid(
   const lowerUrl = url.toLowerCase()
   const body = htmlToText(html).slice(0, 6000).toLowerCase()
 
+  // URL đã bị chuyển hướng tới TƯỜNG CHECKPOINT (khi check kèm cookie phiên, Facebook đưa thẳng tới
+  // tường) — phải xét TRƯỚC các pattern nội dung vì tường thường không chứa "temporarily unavailable"
+  // và có thể chứa role="main" → nếu để các bước dưới xử lý sẽ bị nhận nhầm là live.
+  if (lowerUrl.includes('/checkpoint/') || lowerUrl.includes('checkpoint.php')) {
+    return { status: 'checkpoint', checkpointType: detectCheckpointType(body) ?? '282' }
+  }
   if (UID_BANNED_RE.test(body)) return { status: 'banned' }
   if (UID_CHECKPOINT_RE.test(body)) {
-    return { status: 'checkpoint', checkpointType: detectCheckpointType(body) }
+    // Trạng thái checkpoint LUÔN ghi loại 282 hoặc 956 — chưa xác định được thì mặc định 282
+    return { status: 'checkpoint', checkpointType: detectCheckpointType(body) ?? '282' }
   }
   if (UID_DEAD_RE.test(body)) return { status: 'dead' }
-  // Tiêu đề trang có tên người dùng ("Tên | Facebook") — profile tồn tại → acc sống
+  // Tiêu đề trang có tên người dùng ("Tên | Facebook") — profile tồn tại → acc sống.
+  // Loại trừ các tiêu đề trang không phải hồ sơ (đăng nhập / tường checkpoint / trang khóa tài khoản)
   const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
   const title = (titleMatch ? titleMatch[1] : '').replace(/<[^>]+>/g, '').trim().toLowerCase()
-  if (title && !/^(log in|facebook|đăng nhập)/.test(title)) return { status: 'live' }
+  if (title && !NON_PROFILE_TITLE_RE.test(title)) return { status: 'live' }
   // Trang đăng nhập: có next trỏ về hồ sơ → hồ sơ tồn tại (acc sống, riêng tư);
   // không có next → có thể là tường đồng ý/cookie wall hoặc UID không xem được → không kết luận
   if (lowerUrl.includes('/login') || lowerUrl.includes('login.php')) {
@@ -234,7 +250,7 @@ async function checkByUid(
           return {
             status: 'checkpoint',
             message: `Acc bị checkpoint${prefix}${res.checkpointType ? ` — loại ${res.checkpointType}` : ''}`,
-            checkpointType: res.checkpointType ?? null
+            checkpointType: res.checkpointType ?? '282'
           }
         case 'banned':
           return { status: 'banned', message: `Acc đã bị vô hiệu hóa / khóa${prefix}`, checkpointType: null }
@@ -261,6 +277,94 @@ async function checkByUid(
   })
 }
 
+/** Kiểm tra acc bằng PHIÊN qua HTTP thuần — KHÔNG mở trình duyệt. Gửi cookie phiên (c_user + xs...)
+ *  kèm request tới trang hồ sơ: nếu acc đang bị checkpoint, Facebook chuyển hướng thẳng tới tường
+ *  checkpoint → đọc được CHÍNH XÁC loại (282 xác minh danh tính / 956 nghi bị hack) — thứ mà check
+ *  theo UID (hồ sơ công khai) không thấy được. Trả về null khi không xác định được qua phiên
+ *  (cookie chết / thiếu phiên / bị chặn) — người gọi rơi xuống check theo UID. */
+async function checkBySession(
+  account: Account,
+  proxy?: ProxyInfo | null
+): Promise<{ status: AccountStatus; message: string; checkpointType?: CheckpointType | null } | null> {
+  return withUidSlot(async () => {
+    let reqCtx: APIRequestContext | null = null
+    try {
+      // Chỉ gửi các cookie phiên quan trọng — c_user + xs là tối thiểu để có một phiên hợp lệ
+      const sessionNames = new Set(['c_user', 'xs', 'fr', 'datr', 'sb', 'presence', 'wd', 'locale', 'dpr'])
+      const cookies = (account.cookies ?? []).filter((c) => c.name && c.value && sessionNames.has(c.name.toLowerCase()))
+      if (
+        !cookies.some((c) => c.name.toLowerCase() === 'c_user') ||
+        !cookies.some((c) => c.name.toLowerCase() === 'xs')
+      ) {
+        return null
+      }
+      const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ')
+      reqCtx = await playwrightRequest.newContext({
+        ...(proxy && proxy.host
+          ? {
+              proxy: {
+                server: `${proxy.protocol}://${proxy.host}:${proxy.port}`,
+                ...(proxy.username ? { username: proxy.username, password: proxy.password } : {})
+              }
+            }
+          : {}),
+        extraHTTPHeaders: {
+          'user-agent': UID_CHECK_UA,
+          'accept-language': 'vi-VN,vi;q=0.9,en-US;q=0.8,en;q=0.7',
+          cookie: cookieHeader
+        },
+        timeout: 30000,
+        // Chuỗi chuyển hướng tới tường checkpoint dài hơn trang hồ sơ thường — nới giới hạn redirect
+        maxRedirects: 10
+      })
+      const resp = await reqCtx.get(`https://www.facebook.com/profile.php?id=${encodeURIComponent(account.uid)}`, {
+        timeout: 30000
+      })
+      // Bị chặn / giới hạn tần suất → không kết luận được, để check theo UID xử lý
+      if (resp.status() === 403 || resp.status() === 429) return null
+      const html = await resp.text()
+      // Nghỉ ngắn ngẫu nhiên để không bị Facebook chặn khi check hàng loạt
+      await sleep(randInt(200, 600))
+      const finalUrl = resp.url().toLowerCase()
+      const prefix = ' (check theo phiên)'
+      const body = htmlToText(html).slice(0, 6000).toLowerCase()
+      // Tiêu đề có tên người dùng thật ("Tên | Facebook") — đây là hồ sơ bình thường chứ không phải
+      // tường checkpoint (tường thường có tiêu đề kiểu "Facebook" / "Confirm Your Identity" /...)
+      const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
+      const title = (titleMatch ? titleMatch[1] : '').replace(/<[^>]+>/g, '').trim().toLowerCase()
+      const isRealProfile = !!title && !NON_PROFILE_TITLE_RE.test(title)
+
+      // Tường checkpoint: URL chứa /checkpoint/ (Facebook chuyển hướng phiên bị checkpoint tới đây)
+      const res = await detectStateByUid(resp.url(), html)
+      if (res.status === 'checkpoint') {
+        const type = res.checkpointType ?? '282'
+        return { status: 'checkpoint', message: `Acc bị checkpoint — loại ${type}${prefix}`, checkpointType: type }
+      }
+      if (res.status === 'banned') {
+        return { status: 'banned', message: `Acc đã bị vô hiệu hóa / khóa${prefix}`, checkpointType: null }
+      }
+      // Cookie chết → bị chuyển hướng về trang đăng nhập → để check theo UID xử lý
+      if (finalUrl.includes('/login') || finalUrl.includes('login.php')) return null
+      // Trang đăng nhập đôi khi render tại chính URL hiện tại (không chuyển hướng) — cookie chết
+      if (DEAD_PATTERNS.some((p) => body.includes(p))) return null
+      // Tường checkpoint đôi khi render ngay tại URL hiện tại (không đổi /checkpoint/) — nội dung chứa
+      // đặc trưng 282/956 và tiêu đề không phải tên người dùng thật thì vẫn là checkpoint
+      const bodyType = detectCheckpointType(body)
+      if (bodyType && !isRealProfile) {
+        return { status: 'checkpoint', message: `Acc bị checkpoint — loại ${bodyType}${prefix}`, checkpointType: bodyType }
+      }
+      if (res.status === 'live' || isRealProfile) {
+        return { status: 'live', message: `Acc hoạt động bình thường${prefix}`, checkpointType: null }
+      }
+      return null
+    } catch {
+      return null
+    } finally {
+      await reqCtx?.dispose().catch(() => undefined)
+    }
+  })
+}
+
 /** Kiểm tra một tài khoản còn sống hay không.
  *  Luôn check bằng UID qua HTTP thuần (không mở trình duyệt) — nhanh, không chiếm slot trình duyệt,
  *  phù hợp check hàng loạt. UID lấy từ trường uid hoặc từ cookie c_user nếu hệ thống chưa lưu. */
@@ -274,7 +378,38 @@ export async function checkAccount(
     const cUser = (account.cookies ?? []).find((c) => c.name.toLowerCase() === 'c_user')
     if (cUser) uid = (cUser.value ?? '').trim()
   }
-  if (uid) return checkByUid({ ...account, uid }, proxy)
+  if (uid) {
+    // Giữ trạng thái checkpoint/review khi kết quả check chỉ nói "live"/"unknown": việc hồ sơ (hoặc
+    // phiên) vẫn truy cập được KHÔNG chứng minh là đã hết checkpoint — chỉ check kèm cookie mới thấy
+    // được tường checkpoint thật sự. Tránh đè trạng thái gốc sang live một cách sai lầm.
+    const guard = (res: { status: AccountStatus; message: string; checkpointType?: CheckpointType | null }) => {
+      const isCheckpointed = account.status === 'checkpoint' || account.status === 'review'
+      if (isCheckpointed && (res.status === 'live' || res.status === 'unknown')) {
+        const label = account.status === 'review' ? 'chờ Facebook xét duyệt' : 'checkpoint'
+        const note =
+          res.status === 'live'
+            ? `Hồ sơ vẫn truy cập được nhưng acc đang bị ${label} — giữ nguyên trạng thái.`
+            : `Không xác định được trạng thái khi check — giữ nguyên trạng thái ${label}.`
+        return {
+          ...res,
+          status: account.status,
+          checkpointType: res.checkpointType ?? account.checkpointType ?? '282',
+          message: `${note} ${res.message}`
+        }
+      }
+      return res
+    }
+
+    // Ưu tiên check theo PHIÊN (kèm cookie phiên): Facebook chuyển hướng thẳng tới tường checkpoint nếu
+    // acc đang bị checkpoint → xác định được CHÍNH XÁC loại (282/956) ngay khi bấm Kiểm tra Live, mà
+    // KHÔNG cần mở trình duyệt. Kết quả check theo phiên là DỨT KHOÁT (đã dùng chính cookie của acc nên
+    // thấy được tường thật): live nghĩa là acc thực sự hoạt động → không áp guard (không giữ acc kẹt ở
+    // trạng thái checkpoint/review cũ khi acc đã hết checkpoint). Cookie chết/thiếu phiên/bị chặn →
+    // checkBySession trả null → rơi xuống check theo UID (hồ sơ công khai) và áp guard như cũ.
+    const sessionRes = await checkBySession({ ...account, uid }, proxy)
+    if (sessionRes) return sessionRes
+    return guard(await checkByUid({ ...account, uid }, proxy))
+  }
   return { status: 'unknown', message: 'Acc chưa có UID và cookie c_user — không kiểm tra được' }
 }
 

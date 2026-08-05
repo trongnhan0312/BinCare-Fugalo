@@ -1,8 +1,9 @@
 // ===== Các kiểu dữ liệu dùng chung toàn ứng dụng =====
 
 export type AccountStatus = 'live' | 'checkpoint' | 'review' | 'banned' | 'dead' | 'pending' | 'unknown'
-// Loại checkpoint Facebook: 282 (xác minh danh tính / khóa tài khoản), 952 (xác nhận đó là bạn / nhập mã)
-export type CheckpointType = '282' | '952'
+// Loại checkpoint Facebook: 282 (xác minh danh tính / khóa tài khoản),
+// 956 (tài khoản nghi bị hack — bắt buộc đăng nhập bằng thiết bị từng dùng, không thể tự giải)
+export type CheckpointType = '282' | '956'
 export type LogLevel = 'info' | 'success' | 'warn' | 'error'
 
 // Cookie phiên tối thiểu cần có để kiểm tra live acc — dùng chung giữa main và renderer
@@ -147,7 +148,9 @@ export interface Settings {
 
 export const DEFAULT_SETTINGS: Settings = {
   concurrency: 3,
-  headless: true,
+  // Mặc định HIỆN cửa sổ trình duyệt (không chạy ẩn) — người dùng mới thấy Chrome ngay, muốn chạy ẩn
+  // để khó bị phát hiện thì bật "Chạy ẩn" trong Cài đặt
+  headless: false,
   autoDownloadBrowser: true,
   actionDelayMin: 3,
   actionDelayMax: 9,

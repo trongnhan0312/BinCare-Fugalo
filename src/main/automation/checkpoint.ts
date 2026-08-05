@@ -1,12 +1,18 @@
-// ===== Giải checkpoint Facebook (282 / 952) tự động =====
+// ===== Giải checkpoint Facebook (282) tự động =====
 // Ưu tiên xác minh theo tỉ lệ sống cao nhất (để giải nhiều acc an toàn):
 //   1) Mã xác minh qua email (an toàn nhất) khi acc có email + mật khẩu email
 //   2) Video selfie bằng camera ảo ở bước "Xác Minh Danh Tính" (dự phòng)
 // → chờ acc về trạng thái hoạt động.
+// Trang "nhập mã" (trước đây gọi là 952) được xử lý chung bằng luồng đọc mã từ email bên dưới —
+// nó phục vụ luôn bước xác minh email của 282, không còn là loại checkpoint riêng.
+// Checkpoint 956 (tài khoản nghi bị hack): không có đường mã email/video selfie nhưng KHÔNG bỏ cuộc ngay —
+// app thử mở khóa bằng mật khẩu đã lưu / email mới; tường cứng không bấm được gì sẽ được thử lại từ
+// facebook.com/hacked; nếu vẫn không qua thì GIỮ CỬA SỔ MỞ để mở khóa bằng thiết bị từng dùng,
+// và tự thu cookie + cập nhật trạng thái ngay khi mở khóa xong.
 
 import type { BrowserContext, Page } from 'playwright-core'
 import { randInt, sleep } from '../utils'
-import { isCurrentBrowserHeadless, isStopRequested, openContext, withSlot } from './browser'
+import { isCurrentBrowserHeadless, isStopRequested, openContext, registerOpenContext, withSlot } from './browser'
 import { detectCheckpointType, detectState } from './actions'
 import { findTwoFaInput, robustSubmit } from './login'
 import { cookiesToItems } from './profile'
@@ -15,6 +21,7 @@ import { addLog, getAccount, upsertAccount } from '../store'
 import type { Account, AccountStatus, CheckpointType, CookieItem, ProxyInfo } from '../types'
 
 const CHECKPOINT_TIMEOUT_MS = 300_000 // 5 phút cho một acc
+const MANUAL_956_TIMEOUT_MS = 600_000 // chờ mở khóa 956 thủ công tối đa 10 phút (cửa sổ được giữ mở)
 const EMAIL_READ_TIMEOUT_MS = 150_000 // chờ tối đa 2.5 phút để Facebook gửi mã về email
 const MAX_CODE_ATTEMPTS = 3 // tránh nhập sai mã nhiều lần (dễ khiến acc bị khóa sâu hơn)
 
@@ -41,6 +48,28 @@ const EMAIL_OPTION_SELECTOR = [
   'div[role="radio"]:has-text("email")',
   'div[role="radio"]:has-text("Email")'
 ].join(', ')
+
+// Luồng 956 (nghi bị hack): tùy chọn "dùng email khác / nhập email mới" để Facebook gửi mã khôi phục —
+// không cần thiết bị từng dùng nếu người dùng kiểm soát được email
+const NEW_EMAIL_OPTION_SELECTOR = [
+  'div[role="button"]:has-text("different email")',
+  'div[role="button"]:has-text("email khác")',
+  'div[role="button"]:has-text("new email")',
+  'div[role="button"]:has-text("email mới")',
+  'div[role="button"]:has-text("Enter a new email")',
+  'div[role="button"]:has-text("Nhập email mới")',
+  'a:has-text("different email")',
+  'a:has-text("email khác")',
+  'a:has-text("new email")',
+  'a:has-text("email mới")'
+].join(', ')
+
+// Ô nhập email mới (nơi Facebook gửi mã/liên kết khôi phục) — chỉ nhận ô có gợi ý email,
+// tránh nhầm với ô nhập số điện thoại hoặc ô khác trên trang
+const NEW_EMAIL_INPUT_SELECTOR =
+  'input[type="email"]:visible, ' +
+  'input[type="text"]:visible[placeholder*="email" i], ' +
+  'input[type="text"]:visible[name*="email" i]'
 
 // Nút "gửi mã"
 const SEND_CODE_SELECTOR = [
@@ -174,6 +203,8 @@ async function clickButton(page: Page, selector: string): Promise<boolean> {
 export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | null): Promise<ResolveCheckpointResult> {
   return withSlot(async () => {
     let ctx: BrowserContext | null = null
+    // Cửa sổ đang được giữ mở để chờ mở khóa 956 thủ công — không đóng trong finally
+    let keepOpen = false
     try {
       ctx = await openContext(account, proxy)
       const page = await ctx.newPage()
@@ -183,6 +214,16 @@ export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | nu
 
       const deadline = Date.now() + CHECKPOINT_TIMEOUT_MS
       let codeAttempts = 0
+      // Đã thử nhập mật khẩu cho 956 chưa (chỉ thử 1 lần — sai mật khẩu thì không lặp vô hạn)
+      let triedPassword956 = false
+      // Máy trạng thái bước "nhập email mới" của 956 (chọn tùy chọn → điền email → gửi)
+      let newEmailStep: 'idle' | 'option' | 'filled' = 'idle'
+      // Đã thử lại từ facebook.com/hacked chưa (chỉ 1 lần) + thời điểm phát hiện 956 đầu tiên
+      // (chờ ít nhất 15 giây trên tường cứng rồi mới chuyển hướng, tránh cắt ngang trang đang tải)
+      let triedHacked956 = false
+      let first956SeenAt = 0
+      // Đã đổ log chẩn đoán DOM tường 956 chưa (chỉ 1 lần mỗi luồng — để tinh chỉnh bộ chọn nút)
+      let diagnosed956 = false
       // Máy trạng thái cho luồng quay video selfie (camera ảo) ở bước xác minh danh tính
       let selfiePhase: 'idle' | 'recording' | 'submitting' = 'idle'
       // Loại checkpoint đã log — chỉ ghi 1 lần mỗi khi loại thay đổi để log không lặp
@@ -198,11 +239,57 @@ export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | nu
         const url = page.url().toLowerCase()
         const bodyText = (await page.locator('body').innerText().catch(() => '')).slice(0, 6000)
         const codeInput = await findTwoFaInput(page)
-        // Có ô nhập mã → gần như chắc chắn là 952 (nhập mã xác minh), tránh bị chữ chung chung đánh lệch về 282
-        const cpType = codeInput ? '952' : detectCheckpointType(bodyText)
+        // Nhận diện loại checkpoint từ nội dung trang (282: xác minh danh tính / 956: nghi bị hack).
+        // Trang có ô nhập mã vẫn được xử lý chung ở nhánh bên dưới (đọc mã email — phục vụ 282)
+        const cpType = detectCheckpointType(bodyText)
         if (cpType && cpType !== loggedType) {
           loggedType = cpType
           addLog('info', `[${account.name}] Phát hiện checkpoint ${cpType}`)
+        }
+        if (cpType === '956' && first956SeenAt === 0) first956SeenAt = Date.now()
+
+        // Checkpoint 956 (nghi bị hack): thử mở khóa tự động KHÔNG cần thiết bị từng dùng nếu:
+        //  a) Trang yêu cầu nhập lại mật khẩu để xác nhận chủ tài khoản → điền mật khẩu đã lưu
+        //  b) Facebook hỏi "email mới / email khác" để gửi mã khôi phục → tự điền email đang đọc được
+        //     hộp thư (email + mật khẩu email) → mã về hộp thư và được nhập tự động ở nhánh bên dưới
+        // Chỉ tự điền khi KHÔNG ở trang đăng nhập — tránh điền nhầm vào form login khi flow bị chuyển hướng
+        if (cpType === '956' && !url.includes('/login') && !url.includes('login.php')) {
+          // a) Thử mở khóa bằng mật khẩu đã lưu (chỉ 1 lần — sai mật khẩu thì không lặp vô hạn)
+          if (account.fbPassword && !triedPassword956) {
+            const pwInput = page.locator('input[type="password"]:visible').first()
+            if ((await pwInput.count().catch(() => 0)) > 0) {
+              triedPassword956 = true
+              addLog('info', `[${account.name}] Checkpoint 956 — đang thử mở khóa bằng mật khẩu đã lưu...`)
+              await pwInput.fill(account.fbPassword).catch(() => undefined)
+              await sleep(randInt(600, 1200))
+              await robustSubmit(page, page.locator(SUBMIT_SELECTOR).first())
+              await sleep(randInt(5000, 8000))
+              continue
+            }
+          }
+          // b) Điền "email mới" để nhận mã khôi phục — chỉ khi đọc được hộp thư của email đó
+          if (account.email && account.emailPassword) {
+            if (newEmailStep === 'idle' && (await clickButton(page, NEW_EMAIL_OPTION_SELECTOR))) {
+              newEmailStep = 'option'
+              addLog('info', `[${account.name}] Checkpoint 956 — đã chọn dùng email khác để nhận mã khôi phục`)
+              continue
+            }
+            if (newEmailStep !== 'filled') {
+              const emailInput = page.locator(NEW_EMAIL_INPUT_SELECTOR).first()
+              if ((await emailInput.count().catch(() => 0)) > 0) {
+                await emailInput.fill(account.email).catch(() => undefined)
+                // Chỉ đánh dấu đã điền khi ô nhập thực sự nhận đúng email — điền trượt thì thử lại vòng sau
+                const gotValue = await emailInput.inputValue().catch(() => '')
+                if (gotValue !== account.email) continue
+                newEmailStep = 'filled'
+                addLog('info', `[${account.name}] Checkpoint 956 — đã điền ${account.email} để Facebook gửi mã khôi phục...`)
+                await sleep(randInt(600, 1200))
+                await robustSubmit(page, page.locator(SUBMIT_SELECTOR).first())
+                await sleep(randInt(5000, 8000))
+                continue
+              }
+            }
+          }
         }
 
         // Đã vào trang chủ với phiên hợp lệ → giải thành công
@@ -221,7 +308,9 @@ export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | nu
           addLog('warn', `[${account.name}] Acc bị vô hiệu hóa/khóa — không thể giải checkpoint`)
           return { ok: false, status: 'banned', message: 'Acc bị vô hiệu hóa — không giải được' }
         }
-        if (state === 'dead') {
+        // Với 956 (nghi bị hack) KHÔNG trả về 'dead' sớm — luồng khôi phục (email/giấy tờ/hacked) vẫn
+        // chạy được khi chưa đăng nhập; để chạy tiếp tới bước giữ cửa sổ thay vì kết thúc luôn
+        if (state === 'dead' && loggedType !== '956') {
           addLog('warn', `[${account.name}] Cookie không còn hiệu lực — không thể giải checkpoint`)
           return {
             ok: false,
@@ -251,7 +340,7 @@ export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | nu
             return {
               ok: false,
               status: 'checkpoint',
-              checkpointType: loggedType,
+              checkpointType: loggedType ?? '282',
               message: `Đã thử ${MAX_CODE_ATTEMPTS} lần không thành công — cần xử lý thủ công.${headlessHint()}`
             }
           }
@@ -265,7 +354,7 @@ export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | nu
             return {
               ok: false,
               status: 'checkpoint',
-              checkpointType: loggedType,
+              checkpointType: loggedType ?? '282',
               message: `${got.error ?? 'Không đọc được mã từ email'}.${headlessHint()}`
             }
           }
@@ -356,15 +445,120 @@ export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | nu
           continue
         }
 
+        // Chẩn đoán (1 lần): tường 956 không bấm được nút nào → đổ DOM thực tế (input/button/link)
+        // vào log để tinh chỉnh bộ chọn nút theo giao diện Facebook hiện tại
+        if (loggedType === '956' && !diagnosed956 && !url.includes('/login') && !url.includes('login.php')) {
+          diagnosed956 = true
+          const inputs = await page
+            .locator('input:visible')
+            .evaluateAll((els) =>
+              els.slice(0, 15).map((el) => {
+                const e = el as unknown as { id?: string | null; name?: string | null; type?: string | null; placeholder?: string | null }
+                return { id: e.id || '', name: e.name || '', type: e.type || '', placeholder: e.placeholder || '' }
+              })
+            )
+            .catch(() => [])
+          const buttons = await page
+            .getByRole('button')
+            .evaluateAll((els) =>
+              els
+                .slice(0, 25)
+                .map((el) => (el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 70))
+                .filter(Boolean)
+            )
+            .catch(() => [])
+          const links = await page
+            .locator('a:visible')
+            .evaluateAll((els) =>
+              els
+                .slice(0, 15)
+                .map((el) => (el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 60))
+                .filter(Boolean)
+            )
+            .catch(() => [])
+          addLog(
+            'warn',
+            `[${account.name}] Chẩn đoán tường 956: inputs=${JSON.stringify(inputs)} buttons=${JSON.stringify(buttons)} links=${JSON.stringify(links)}`
+          )
+        }
+
+        // Tường cứng 956 (không bấm được nút email/mã nào): thử lại từ facebook.com/hacked — luồng khôi
+        // phục chính thức của Facebook đôi khi hiện thêm tùy chọn email/giấy tờ thay vì màn hình kẹt cứng
+        if (loggedType === '956' && !triedHacked956 && first956SeenAt > 0 && Date.now() - first956SeenAt >= 15000) {
+          triedHacked956 = true
+          addLog('info', `[${account.name}] Tường 956 không có nút email/mã — thử lại từ https://www.facebook.com/hacked/...`)
+          await page
+            .goto('https://www.facebook.com/hacked/', { waitUntil: 'domcontentloaded', timeout: 45000 })
+            .catch(() => undefined)
+          await sleep(randInt(3500, 5500))
+          continue
+        }
+
         // Chưa có gì để bấm (có thể đang chờ email / trang tải) — quét lại
         await sleep(2500)
+      }
+
+      // Checkpoint 956 chưa tự mở khóa được → GIỮ cửa sổ trình duyệt mở và chờ người dùng mở khóa bằng
+      // thiết bị từng dùng; app tự thu cookie + cập nhật trạng thái live ngay khi mở khóa xong
+      if (loggedType === '956' && ctx) {
+        keepOpen = true
+        registerOpenContext(account.id, ctx)
+        addLog(
+          'warn',
+          `[${account.name}] Chưa tự mở khóa được checkpoint 956 — đã giữ cửa sổ trình duyệt. Trong cửa sổ này hãy chọn nhận mã qua email/số điện thoại (nếu có), hoặc dùng xác minh giấy tờ tùy thân; có thể thử lại từ https://www.facebook.com/hacked/. App sẽ tự lưu cookie khi mở khóa xong (chờ tối đa 10 phút).`
+        )
+        const manualUntil = Date.now() + MANUAL_956_TIMEOUT_MS
+        while (Date.now() < manualUntil) {
+          if (isStopRequested()) {
+            return { ok: false, status: 'checkpoint', checkpointType: '956', message: 'Đã ngừng chờ mở khóa checkpoint 956 theo yêu cầu' }
+          }
+          // Cửa sổ đã bị đóng (người dùng đóng / nút "Đóng trình duyệt") → không còn chờ được nữa
+          let pageAlive = true
+          try {
+            pageAlive = ctx.pages().some((p) => !p.isClosed())
+          } catch {
+            pageAlive = false
+          }
+          if (!pageAlive) {
+            return {
+              ok: false,
+              status: 'checkpoint',
+              checkpointType: '956',
+              message: 'Đã đóng cửa sổ trình duyệt — checkpoint 956 chưa được mở khóa. Cần đăng nhập bằng thiết bị từng dùng.'
+            }
+          }
+          // Có phiên sống (c_user + xs) → đã mở khóa thành công: thu cookie và cập nhật trạng thái
+          let cookies: CookieItem[] = []
+          try {
+            cookies = cookiesToItems(await ctx.cookies())
+          } catch {
+            cookies = []
+          }
+          const hasSession =
+            cookies.some((c) => c.name === 'c_user' && c.value) && cookies.some((c) => c.name === 'xs' && c.value)
+          if (hasSession) {
+            const cur = getAccount(account.id)
+            if (cur) {
+              upsertAccount({ ...cur, cookies, status: 'live', checkpointType: null, lastCheck: Date.now(), error: undefined })
+            }
+            addLog('success', `[${account.name}] Đã mở khóa checkpoint 956 — acc hoạt động trở lại (đã lưu cookie phiên mới)`)
+            return { ok: true, message: 'Đã mở khóa checkpoint 956 — acc hoạt động trở lại', cookies }
+          }
+          await sleep(5000)
+        }
+        return {
+          ok: false,
+          status: 'checkpoint',
+          checkpointType: '956',
+          message: `Chưa mở khóa xong checkpoint 956 trong thời gian chờ — hãy mở khóa bằng thiết bị từng dùng rồi thử lại.${headlessHint()}`
+        }
       }
 
       addLog('warn', `[${account.name}] Hết thời gian giải checkpoint — cần xử lý thủ công`)
       return {
         ok: false,
         status: 'checkpoint',
-        checkpointType: loggedType,
+        checkpointType: loggedType ?? '282',
         message: `Hết thời gian (5 phút) — checkpoint ${loggedType ?? 'không xác định'} chưa được giải.${headlessHint()}`
       }
     } catch (err) {
@@ -372,8 +566,11 @@ export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | nu
       addLog('error', `[${account.name}] ${message}`)
       return { ok: false, message: message.slice(0, 200) }
     } finally {
-      // Đóng trình duyệt sau khi xử lý xong (thành công hay thất bại)
-      await ctx?.close().catch(() => undefined)
+      // Cửa sổ 956 đã được đăng ký giữ mở ở phần chờ thủ công — KHÔNG đóng và KHÔNG đăng ký lại ở đây
+      // (đăng ký lại context đã đóng sẽ để lại entry mồ côi trong danh sách cửa sổ đang mở)
+      if (!keepOpen) {
+        await ctx?.close().catch(() => undefined)
+      }
     }
   })
 }

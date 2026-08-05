@@ -111,6 +111,10 @@ export function SettingsPage(): JSX.Element {
             <input type="checkbox" checked={form.headless} onChange={(e) => set('headless', e.target.checked)} />
             Chạy ẩn (headless) — không hiện cửa sổ trình duyệt
           </label>
+          <span className="hint">
+            Tắt để mọi thao tác (đăng nhập, giải checkpoint, quét thông tin...) hiện cửa sổ Google Chrome. Thay đổi
+            có hiệu lực ngay ở lần mở trình duyệt kế tiếp — không cần khởi động lại app.
+          </span>
         </div>
       </div>
 
@@ -266,7 +270,7 @@ export function SettingsPage(): JSX.Element {
             <span className="hint">
               Khi Facebook chạy kiểm tra bảo mật (CAPTCHA của Arkose, mã gửi email...) mà không tự qua, app dừng lại và chờ
               bạn xử lý ngay trong cửa sổ trình duyệt, sau đó tự lấy cookie. Bật chế độ này thì cửa sổ trình duyệt luôn hiện ra
-              (không chạy ẩn). Cần khởi động lại app nếu đã đang chạy.
+              (không chạy ẩn). Thay đổi có hiệu lực ngay ở lần mở trình duyệt kế tiếp — không cần khởi động lại app.
             </span>
           </div>
         </div>

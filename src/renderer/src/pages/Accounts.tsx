@@ -148,7 +148,6 @@ export function Accounts(): JSX.Element {
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [testingIds, setTestingIds] = useState<Set<string>>(new Set())
   const [loginIds, setLoginIds] = useState<Set<string>>(new Set())
-  const [resolvingIds, setResolvingIds] = useState<Set<string>>(new Set())
   const [batchLogging, setBatchLogging] = useState(false)
   const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
   const [runJobOpen, setRunJobOpen] = useState(false)
@@ -614,24 +613,6 @@ export function Accounts(): JSX.Element {
     }
   }
 
-  // Giải checkpoint 282/952 cho một acc (tự bấm qua + đọc mã từ email + nhập mã)
-  const doResolveCheckpointOne = async (acc: Account): Promise<void> => {
-    setResolvingIds((prev) => new Set(prev).add(acc.id))
-    try {
-      const res = await window.api.accounts.resolveCheckpoint(acc.id)
-      notify(res.ok ? 'success' : 'warn', `[${acc.name}] ${res.message}`)
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Giải checkpoint thất bại')
-    } finally {
-      setResolvingIds((prev) => {
-        const next = new Set(prev)
-        next.delete(acc.id)
-        return next
-      })
-      await refresh()
-    }
-  }
-
   // Giải checkpoint hàng loạt cho các acc checkpoint đang chọn
   const doResolveCheckpointMany = async (ids: string[]): Promise<void> => {
     try {
@@ -1032,7 +1013,7 @@ export function Accounts(): JSX.Element {
               <Globe size={14} /> Gán proxy ({selected.size})
             </button>
             <button className="btn btn-sm" onClick={() => void doCheck([...selected])}>
-              <Play size={14} /> Kiểm tra ({selected.size})
+              <Play size={14} /> Kiểm tra Live ({selected.size})
             </button>
             <button
               className="btn btn-sm"
@@ -1443,22 +1424,12 @@ export function Accounts(): JSX.Element {
                               >
                                 {testingIds.has(acc.id) ? <span className="spinner" /> : <Play size={13} />}
                                 Kiểm tra
-                              </button>              {(acc.status === 'checkpoint' || acc.status === 'review') && (
-                <button
-                  className="btn btn-sm"
-                  onClick={() => void doResolveCheckpointOne(acc)}
-                  disabled={resolvingIds.has(acc.id)}
-                  title="Giải checkpoint 282/952 tự động: bấm qua các bước, đọc mã từ email và nhập"
-                >
-                  {resolvingIds.has(acc.id) ? <span className="spinner" /> : <Unlock size={13} />}
-                  {resolvingIds.has(acc.id) ? ' Đang giải...' : ' Giải checkpoint'}
-                </button>
-              )}
-                              <button className="btn btn-sm" onClick={() => setEditAcc(acc)} title="Sửa">
+                              </button>
+                              <button className="btn btn-icon" onClick={() => setEditAcc(acc)} title="Sửa">
                                 ✏️
                               </button>
                               <button
-                                className="btn btn-sm btn-danger"
+                                className="btn btn-icon btn-danger"
                                 onClick={() => {
                                   setSelected(new Set([acc.id]))
                                   setConfirmRemove(true)
@@ -1570,7 +1541,7 @@ export function Accounts(): JSX.Element {
             title={
               selCheckpointCount === 0
                 ? 'Không có acc nào đang chọn ở trạng thái checkpoint/chờ xét duyệt'
-                : `Giải checkpoint 282/952 cho ${selCheckpointCount} acc (tự đọc mã từ email và nhập)`
+                : `Giải checkpoint 282 cho ${selCheckpointCount} acc (tự xác minh danh tính + đọc mã email nếu có) — loại 956 (nghi bị hack) phải mở khóa thủ công bằng thiết bị từng dùng`
             }
             onClick={() => runMenuAction(() => void doResolveCheckpointMany([...selected]))}
           >

@@ -17,7 +17,6 @@ import type {
   NewProxyInput,
   ProxyInfo,
   ProxyTestResult,
-  ResolveCheckpointResult,
   RunManyResult,
   Settings,
   Snapshot
@@ -36,7 +35,6 @@ const api = {
     testOne: (id: string): Promise<CheckResult> => ipcRenderer.invoke('accounts:testOne', id),
     login: (id: string): Promise<LoginResult> => ipcRenderer.invoke('accounts:login', id),
     loginMany: (ids: string[]): Promise<LoginManyResult> => ipcRenderer.invoke('accounts:loginMany', ids),
-    resolveCheckpoint: (id: string): Promise<ResolveCheckpointResult> => ipcRenderer.invoke('accounts:resolveCheckpoint', id),
     resolveCheckpointMany: (ids: string[]): Promise<RunManyResult> => ipcRenderer.invoke('accounts:resolveCheckpointMany', ids),
     importFile: (): Promise<number> => ipcRenderer.invoke('accounts:import'),
     exportFile: (): Promise<string | null> => ipcRenderer.invoke('accounts:export')

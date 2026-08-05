@@ -4,3 +4,5 @@ dist/
 *.log
 .DS_Store
 Thumbs.db
+# File chứa thông tin acc test — KHÔNG commit
+scripts/test-956-account.json
