@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
-import { KeyRound, LayoutGrid, Save, ShieldCheck, Zap, MessageSquare, MonitorSmartphone } from 'lucide-react'
+import { Download, Globe, KeyRound, LayoutGrid, Save, ShieldCheck, Zap, MessageSquare, MonitorSmartphone } from 'lucide-react'
 import { useApp } from '../store'
-import type { Settings, TwoFaMode } from '../../../main/types'
+import type { BrowserInstallProgressEvent, BrowserStatus, Settings, TwoFaMode } from '../../../main/types'
 import { PageHeader } from '../components/PageHeader'
 
 export function SettingsPage(): JSX.Element {
@@ -14,6 +14,38 @@ export function SettingsPage(): JSX.Element {
     setForm(settings)
   }, [settings])
 
+  // Trạng thái trình duyệt (Chrome/Edge/Chromium kèm sẵn) + tiến trình tải Chromium
+  const [browserStatus, setBrowserStatus] = useState<BrowserStatus | null>(null)
+  const [installing, setInstalling] = useState(false)
+  const [installPhase, setInstallPhase] = useState('')
+
+  useEffect(() => {
+    void window.api.browser.status().then(setBrowserStatus)
+    const off = window.api.on<BrowserInstallProgressEvent>('browser-install-progress', (e) => {
+      setInstallPhase(e.message)
+      if (e.phase === 'done' || e.phase === 'error') {
+        setInstalling(false)
+        void window.api.browser.status().then(setBrowserStatus)
+      }
+    })
+    return off
+  }, [])
+
+  const startInstall = async (): Promise<void> => {
+    setInstalling(true)
+    setInstallPhase('Đang kiểm tra...')
+    try {
+      const res = await window.api.browser.downloadChromium()
+      if (res.ok) notify('success', res.message)
+      else notify('error', `Tải Chromium thất bại: ${res.message}`)
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Tải Chromium thất bại')
+    } finally {
+      setInstalling(false)
+      void window.api.browser.status().then(setBrowserStatus)
+    }
+  }
+
   const set = <K extends keyof Settings>(key: K, value: Settings[K]): void => {
     setForm((prev) => ({ ...prev, [key]: value }))
   }
@@ -23,7 +55,7 @@ export function SettingsPage(): JSX.Element {
       await window.api.settings.update({
         concurrency: Math.max(1, Math.min(20, form.concurrency || 1)),
         headless: form.headless,
-        useSystemChrome: form.useSystemChrome,
+        autoDownloadBrowser: form.autoDownloadBrowser,
         actionDelayMin: Math.max(1, form.actionDelayMin || 1),
         actionDelayMax: Math.max(form.actionDelayMin || 1, form.actionDelayMax || 1),
         warmIntervalMin: Math.max(1, form.warmIntervalMin || 1),
@@ -79,10 +111,62 @@ export function SettingsPage(): JSX.Element {
             <input type="checkbox" checked={form.headless} onChange={(e) => set('headless', e.target.checked)} />
             Chạy ẩn (headless) — không hiện cửa sổ trình duyệt
           </label>
+        </div>
+      </div>
+
+      <div className="card" style={{ marginTop: 16 }}>
+        <div className="card-title">
+          <Globe size={14} /> Trình duyệt
+        </div>
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <label className="checkbox-row">
-            <input type="checkbox" checked={form.useSystemChrome} onChange={(e) => set('useSystemChrome', e.target.checked)} />
-            Dùng Google Chrome đã cài trên máy (khuyên dùng)
+            <input
+              type="checkbox"
+              checked={form.autoDownloadBrowser}
+              onChange={(e) => set('autoDownloadBrowser', e.target.checked)}
+            />
+            Tự tải Chromium khi máy không có Chrome/Edge
           </label>
+          {browserStatus && (
+            <div className="field">
+              <label>Trạng thái trình duyệt</label>
+              <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.9 }}>
+                <div>
+                  {browserStatus.chrome
+                    ? 'Google Chrome: đã cài trên máy ✓'
+                    : browserStatus.edge
+                      ? 'Google Chrome: chưa cài — sẽ dùng Microsoft Edge'
+                      : 'Google Chrome / Edge: chưa có trên máy'}
+                </div>
+                {browserStatus.chrome && browserStatus.chromePath && (
+                  <div className="mono" style={{ fontSize: 11.5 }} title={browserStatus.chromePath}>
+                    {browserStatus.chromePath}
+                  </div>
+                )}
+                <div>
+                  {browserStatus.bundledReady
+                    ? `Chromium kèm sẵn: đã sẵn sàng (revision ${browserStatus.bundledRevision ?? ''})`
+                    : 'Chromium kèm sẵn: chưa tải'}
+                </div>
+              </div>
+            </div>
+          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <button
+              className="btn"
+              onClick={() => void startInstall()}
+              disabled={installing || Boolean(browserStatus?.bundledReady)}
+              title={browserStatus?.bundledReady ? 'Chromium đã sẵn sàng' : 'Tải Chromium kèm sẵn về máy'}
+            >
+              <Download size={15} /> {installing ? 'Đang tải...' : 'Tải Chromium ngay'}
+            </button>
+            {(installing || installPhase) && <span className="hint">{installPhase}</span>}
+          </div>
+          <span className="hint">
+            App ưu tiên dùng Google Chrome đã cài trên máy (kể cả ở vị trí tùy chỉnh — tự phát hiện qua registry/ổ
+            đĩa/PATH); không có Chrome thì dùng Microsoft Edge. Nếu cả hai đều không có, app tự tải Chromium
+            (~170 MB, chỉ 1 lần) để mọi chức năng đều dùng được — hoặc bấm nút bên trên để tải thủ công ngay.
+          </span>
         </div>
       </div>
 

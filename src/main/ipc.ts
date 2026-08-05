@@ -13,11 +13,12 @@ import {
   requestStopAll,
   resetStopAll
 } from './automation/browser'
+import { ensureBundledBrowser, getBrowserStatus, onBrowserInstallProgress } from './automation/browserInstall'
 import { resolveCheckpoint } from './automation/checkpoint'
 import { loginAccount } from './automation/login'
 import { testProxy } from './automation/proxy'
 import { startJob, stopAllJobs, stopJob } from './automation/scheduler'
-import type { Account, AddAccountsPayload, CheckResult, Folder, Job, JobInput, LoginManyResult, LoginResult, NewProxyInput, ParsedAccountInput, ProxyInfo, ProxyTestResult, ResolveCheckpointResult, RunManyResult, Settings, Snapshot } from './types'
+import type { Account, AddAccountsPayload, BrowserStatus, CheckResult, Folder, Job, JobInput, LoginManyResult, LoginResult, NewProxyInput, ParsedAccountInput, ProxyInfo, ProxyTestResult, ResolveCheckpointResult, RunManyResult, Settings, Snapshot } from './types'
 
 export function broadcast(channel: string, payload?: unknown): void {
   for (const win of BrowserWindow.getAllWindows()) {
@@ -180,6 +181,17 @@ export function registerIpc(): void {
   store.onLog((entry) => broadcast('log', entry))
 
   // ---------- Trình duyệt ----------
+
+  // Đẩy tiến trình tải Chromium xuống giao diện (trang Cài đặt)
+  onBrowserInstallProgress((phase, message) => broadcast('browser-install-progress', { phase, message }))
+
+  // Trạng thái môi trường trình duyệt: Chrome/Edge hệ thống + Chromium kèm sẵn đã tải chưa
+  ipcMain.handle('browser:status', (): BrowserStatus => getBrowserStatus())
+
+  // Tải Chromium kèm sẵn (chỉ tải khi chưa có) — có tiến trình qua sự kiện browser-install-progress
+  ipcMain.handle('browser:downloadChromium', async (): Promise<{ ok: boolean; message: string }> => {
+    return ensureBundledBrowser(false)
+  })
 
   ipcMain.handle('browser:openContexts', (): string[] => getOpenContextAccountIds())
 

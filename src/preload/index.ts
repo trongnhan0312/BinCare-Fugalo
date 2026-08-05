@@ -4,6 +4,7 @@ import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron'
 import type {
   Account,
   AddAccountsPayload,
+  BrowserStatus,
   CheckProgressEvent,
   CheckResult,
   Folder,
@@ -44,7 +45,9 @@ const api = {
     openContexts: (): Promise<string[]> => ipcRenderer.invoke('browser:openContexts'),
     arrange: (cols?: number, rows?: number): Promise<boolean> => ipcRenderer.invoke('browser:arrange', cols, rows),
     closeAll: (): Promise<number> => ipcRenderer.invoke('browser:closeAll'),
-    stopAll: (): Promise<boolean> => ipcRenderer.invoke('browser:stopAll')
+    stopAll: (): Promise<boolean> => ipcRenderer.invoke('browser:stopAll'),
+    status: (): Promise<BrowserStatus> => ipcRenderer.invoke('browser:status'),
+    downloadChromium: (): Promise<{ ok: boolean; message: string }> => ipcRenderer.invoke('browser:downloadChromium')
   },
   folders: {
     list: (): Promise<Folder[]> => ipcRenderer.invoke('folders:list'),

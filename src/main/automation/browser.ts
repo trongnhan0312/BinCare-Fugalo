@@ -3,6 +3,7 @@
 import { screen } from 'electron'
 import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from 'playwright-core'
 import { getSettings } from '../store'
+import { findChromeExecutable, tryAutoDownloadBundledBrowser } from './browserInstall'
 import type { Account, CookieItem, ProxyInfo } from '../types'
 
 let browser: Browser | null = null
@@ -177,29 +178,63 @@ export function getBrowser(): Promise<Browser> {
 
   browserPromise = (async () => {
     const settings = getSettings()
+    // Khi bật "Chờ xác minh thủ công" thì bắt buộc hiện cửa sổ trình duyệt (để người dùng giải CAPTCHA)
+    const headless = settings.manualCaptcha ? false : settings.headless
+    currentHeadless = headless
+    const launchOpts = {
+      headless,
+      args: LAUNCH_ARGS,
+      timeout: 60000
+    } as const
+    let lastErr: unknown = null
+    let autoDownloadError: string | null = null
     try {
-      // Khi bật "Chờ xác minh thủ công" thì bắt buộc hiện cửa sổ trình duyệt (để người dùng giải CAPTCHA)
-      const headless = settings.manualCaptcha ? false : settings.headless
-      currentHeadless = headless
-      const launchOpts = {
-        headless,
-        args: LAUNCH_ARGS,
-        timeout: 60000
-      } as const
-      if (settings.useSystemChrome) {
-        try {
-          // Ưu tiên dùng Chrome đã cài trên máy (ít bị phát hiện hơn, không cần tải browser)
-          browser = await chromium.launch({ ...launchOpts, channel: 'chrome' })
-        } catch {
-          browser = await chromium.launch(launchOpts)
+      // 1) Google Chrome — Playwright tự tìm qua registry/đường dẫn chuẩn
+      try {
+        browser = await chromium.launch({ ...launchOpts, channel: 'chrome' })
+      } catch (err) {
+        lastErr = err
+      }
+      // 2) Chrome cài ở vị trí tùy chỉnh — tự phát hiện rồi mở trực tiếp bằng executablePath
+      if (!browser) {
+        const chromePath = findChromeExecutable()
+        if (chromePath) {
+          try {
+            browser = await chromium.launch({ ...launchOpts, executablePath: chromePath })
+          } catch (err) {
+            lastErr = err
+          }
         }
-      } else {
-        browser = await chromium.launch(launchOpts)
+      }
+      // 3) Microsoft Edge (mọi máy Windows đều có sẵn)
+      if (!browser) {
+        try {
+          browser = await chromium.launch({ ...launchOpts, channel: 'msedge' })
+        } catch (err) {
+          lastErr = err
+        }
+      }
+      // 4) Không có Chrome/Edge → nếu bật "Tự tải Chromium" thì tải rồi dùng Chromium kèm sẵn (chỉ thử 1 lần/phiên)
+      if (!browser && settings.autoDownloadBrowser) {
+        const res = await tryAutoDownloadBundledBrowser()
+        if (res.ok) {
+          try {
+            browser = await chromium.launch(launchOpts)
+          } catch (err) {
+            lastErr = err
+          }
+        } else if (res.message) {
+          autoDownloadError = res.message
+        }
       }
     } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err)
+      lastErr = err
+    }
+    if (!browser) {
+      const msg = lastErr instanceof Error ? lastErr.message : String(lastErr)
+      const downloadPart = autoDownloadError ? ` Tự tải Chromium thất bại: ${autoDownloadError}` : ''
       throw new Error(
-        `Không thể khởi động trình duyệt. Hãy chắc chắn đã cài Google Chrome và bật "Dùng Chrome hệ thống" trong Cài đặt. Chi tiết: ${msg}`
+        `Không thể khởi động trình duyệt. BinCare ưu tiên Google Chrome — nếu máy không có Chrome/Edge, hãy bật "Tự tải Chromium" trong Cài đặt hoặc cài Google Chrome (https://www.google.com/chrome/).${downloadPart} Chi tiết: ${msg}`
       )
     }
     browser.on('disconnected', () => {

@@ -117,7 +117,8 @@ export interface LogEntry {
 export interface Settings {
   concurrency: number
   headless: boolean
-  useSystemChrome: boolean
+  // Tự tải Chromium kèm sẵn khi máy không có Chrome/Edge (để mọi chức năng đều dùng được)
+  autoDownloadBrowser: boolean
   actionDelayMin: number // giây (delay ngẫu nhiên giữa các thao tác)
   actionDelayMax: number
   warmIntervalMin: number // giờ (khoảng nghỉ mặc định giữa các phiên nuôi)
@@ -147,7 +148,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   concurrency: 3,
   headless: true,
-  useSystemChrome: true,
+  autoDownloadBrowser: true,
   actionDelayMin: 3,
   actionDelayMax: 9,
   warmIntervalMin: 20,
@@ -315,6 +316,23 @@ export interface NewProxyInput {
   port: number
   username: string
   password: string
+}
+
+// Trạng thái môi trường trình duyệt — dùng trong Cài đặt để hiển thị + quyết định tự tải Chromium
+export interface BrowserStatus {
+  chrome: boolean
+  // Đường dẫn chrome.exe tìm thấy (kể cả vị trí tùy chỉnh) — null nếu chưa có
+  chromePath: string | null
+  edge: boolean
+  // Chromium kèm sẵn (Playwright) đã tải xong và sẵn sàng dùng chưa
+  bundledReady: boolean
+  bundledRevision: string | null
+}
+
+// Sự kiện tiến trình tải Chromium đẩy xuống giao diện
+export interface BrowserInstallProgressEvent {
+  phase: 'downloading' | 'done' | 'error'
+  message: string
 }
 
 export interface Snapshot {

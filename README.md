@@ -2,7 +2,7 @@
 
 Ứng dụng desktop quản lý & **nuôi hàng loạt tài khoản Facebook** — tương tự các phần mềm như Maxcare.
 
-Xây dựng bằng **Electron + React + TypeScript**, dùng **Playwright** để điều khiển trình duyệt Chrome thật (không cần tải thêm browser).
+Xây dựng bằng **Electron + React + TypeScript**, dùng **Playwright** để điều khiển trình duyệt thật: ưu tiên **Google Chrome**, không có thì dùng **Microsoft Edge**, cả hai đều không có thì **tự tải Chromium** kèm sẵn.
 
 ---
 
@@ -18,11 +18,33 @@ Xây dựng bằng **Electron + React + TypeScript**, dùng **Playwright** để
 ## 🚀 Cài đặt & chạy
 
 ### Yêu cầu
-- **Node.js 18+** — tải tại https://nodejs.org (bản LTS)
-- **Google Chrome** đã cài (app dùng Chrome hệ thống để điều khiển)
+- **Node.js 20 trở lên** — tải tại https://nodejs.org (bản LTS).
+- **Google Chrome** (khuyên dùng) — app ưu tiên dùng Chrome đã cài trên máy; không có Chrome thì dùng Edge.
+- Máy **không có Chrome/Edge**: app tự tải **Chromium** (~170 MB, chỉ 1 lần) — bật mặc định trong *Cài đặt → Trình duyệt*, có thể tắt hoặc bấm nút "Tải Chromium ngay" để tải thủ công.
+- Không cần cài sẵn bất kỳ thư viện nào khác — mọi thứ được cài tự động.
 
-### Cách 1 — Nhấp đúp (đơn giản nhất)
-Nhấp đúp file **`run.bat`** — tự cài thư viện lần đầu và mở app.
+### Cài đặt trên máy mới (clone từ Git)
+```bash
+git clone <địa-chỉ-repo>
+cd BinCare-Fugalo
+npm install          # cài thư viện (đã cấu hình mirror nhanh trong .npmrc)
+npm run dev          # mở app
+```
+
+> 💡 Node mới (npm 11+) chặn script cài đặt theo mặc định — nếu chạy `npm install` thủ công, hãy chạy thêm
+> `npm approve-scripts --all` sau đó. Cách đơn giản nhất vẫn là nhấp đúp **`run.bat`**.
+
+File **`.npmrc`** đi kèm trong repo giúp cài đặt nhanh trên mọi máy:
+registry dùng mirror npmmirror và Electron engine tải từ mirror thay vì GitHub.
+
+### Cách 1 — Nhấp đúp `run.bat` (khuyên dùng cho máy mới)
+Nhấp đúp file **`run.bat`** — tự cài thư viện lần đầu, tự kiểm tra/khôi phục Electron nếu thiếu, rồi mở app.
+
+> ⚠️ **Lưu ý cho máy mới**: Node.js bản mới (npm 11+, Node 26) có thể chặn script cài đặt của Electron
+> hoặc không giải nén được binary — đó là lý do `npm run dev` trực tiếp sau `npm install` thỉnh thoảng báo
+> lỗi "Electron engine is still missing". **Cách an toàn nhất: chạy `run.bat`** — nó tự xử lý việc này
+> (`npm approve-scripts` + tải và giải nén Electron bằng PowerShell). Nếu vẫn lỗi, gửi nội dung
+> `bincare-run.log` cho người phát triển.
 
 ### Cách 2 — Bằng lệnh
 ```bash
@@ -59,7 +81,7 @@ npm run typecheck
    - Bấm **Chạy** — app sẽ tự nuôi lần lượt từng acc theo vòng lặp và ghi nhật ký.
 
 5. **Cài đặt** (trang *Cài đặt*)
-   - Số acc chạy song song (khuyên 1–4), delay ngẫu nhiên, chạy ẩn (headless), dùng Chrome hệ thống, danh sách bình luận mẫu.
+   - Số acc chạy song song (khuyên 1–4), delay ngẫu nhiên, chạy ẩn (headless), tự tải Chromium khi thiếu Chrome/Edge (mặc định bật), danh sách bình luận mẫu.
 
 ---
 
@@ -89,7 +111,7 @@ npm run typecheck
 
 ## 🔧 Ghi chú kỹ thuật
 
-- Dữ liệu được ghi tự động vào `%APPDATA%/BinCare/bincare-data.json` (Windows).
+- Dữ liệu được ghi tự động vào thư mục dữ liệu của app: `%APPDATA%/bincare/bincare-data.json` (Windows, tên thư mục theo `name` trong package.json).
 - Công cụ tự động hóa mô phỏng hành vi người dùng: cuộn trang ngẫu nhiên, di chuột, gõ phím từng ký tự, delay ngẫu nhiên — nhưng **không đảm bảo** tránh được phát hiện của Facebook.
-- Nếu gặp lỗi "Không thể khởi động trình duyệt": hãy chắc chắn đã cài Google Chrome và bật *"Dùng Chrome hệ thống"* trong Cài đặt.
-# BinCare-Fugalo
+- Nếu gặp lỗi "Không thể khởi động trình duyệt": hãy cài **Google Chrome** (hoặc để Edge), hoặc bật *"Tự tải Chromium"* trong Cài đặt → Trình duyệt rồi chạy lại app.
+- Dữ liệu người dùng (acc, proxy, nhật ký, cài đặt) nằm trong thư mục dữ liệu của app trên từng máy, tách biệt với code — clone repo mới không làm mất dữ liệu.
