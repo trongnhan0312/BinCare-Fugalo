@@ -1,0 +1,329 @@
+// ===== Các kiểu dữ liệu dùng chung toàn ứng dụng =====
+
+export type AccountStatus = 'live' | 'checkpoint' | 'review' | 'banned' | 'dead' | 'pending' | 'unknown'
+// Loại checkpoint Facebook: 282 (xác minh danh tính / khóa tài khoản), 952 (xác nhận đó là bạn / nhập mã)
+export type CheckpointType = '282' | '952'
+export type LogLevel = 'info' | 'success' | 'warn' | 'error'
+
+// Cookie phiên tối thiểu cần có để kiểm tra live acc — dùng chung giữa main và renderer
+// (danh sách này khác danh sách cookie đăng nhập: có c_user/xs/fr/datr/sb)
+export const CHECK_SESSION_COOKIES: readonly string[] = ['xs', 'fr', 'datr', 'sb']
+export type ActionType = 'viewFeed' | 'like' | 'comment' | 'addFriend' | 'postStatus' | 'visitProfile'
+export type ProxyStatus = 'untested' | 'ok' | 'fail'
+export type ProxyProtocol = 'http' | 'socks5'
+export type TwoFaMode = 'local' | 'twofaLive' | 'custom'
+
+export interface CookieItem {
+  name: string
+  value: string
+  domain: string
+  path: string
+  httpOnly: boolean
+  secure: boolean
+  sameSite: 'Strict' | 'Lax' | 'None'
+}
+
+// Thư mục nhóm tài khoản — người dùng tự tạo để phân loại acc
+export interface Folder {
+  id: string
+  name: string
+  createdAt: number
+}
+
+export interface Account {
+  id: string
+  name: string
+  // Id thư mục chứa tài khoản này (null = chưa xếp vào thư mục nào)
+  folderId: string | null
+  // Tên hiển thị thật trên Facebook (quét được sau khi đăng nhập thành công)
+  fbName?: string
+  // Số bạn bè (quét được sau khi đăng nhập thành công)
+  friends?: number
+  uid: string
+  cookies: CookieItem[]
+  // Thông tin đăng nhập từ định dạng acc full (uid|pass|2FA|email|pass_email|email_dự_phòng)
+  email?: string
+  emailPassword?: string
+  fbPassword?: string
+  twoFaSecret?: string
+  // Trạng thái 2FA (bật/tắt) quét được từ trang bảo mật sau khi đăng nhập thành công —
+  // key 2FA thì không đọc lại được, nhưng trạng thái bật/tắt thì xác định được
+  twoFaEnabled?: boolean
+  // Token truy cập Facebook (dạng EAAAAUa...) — có trong dữ liệu acc full
+  token?: string
+  backupEmail?: string
+  proxyId: string | null
+  status: AccountStatus
+  // Loại checkpoint gần nhất phát hiện được — hiển thị trên badge trạng thái
+  checkpointType?: CheckpointType | null
+  ageDays: number
+  lastCheck: number | null
+  lastActive: number | null
+  createdAt: number
+  notes: string
+  error?: string
+}
+
+export interface ProxyInfo {
+  id: string
+  protocol: ProxyProtocol
+  host: string
+  port: number
+  username: string
+  password: string
+  status: ProxyStatus
+  latencyMs: number | null
+  lastTest: number | null
+}
+
+export interface Job {
+  id: string
+  name: string
+  action: ActionType
+  accountIds: string[]
+  minCount: number
+  maxCount: number
+  intervalMin: number // phút nghỉ giữa 2 lượt
+  intervalMax: number
+  target: string
+  text: string
+  enabled: boolean
+  running: boolean
+  createdAt: number
+  lastRun: number | null
+}
+
+export interface JobInput {
+  name: string
+  action: ActionType
+  accountIds: string[]
+  minCount: number
+  maxCount: number
+  intervalMin: number
+  intervalMax: number
+  target: string
+  text: string
+}
+
+export interface LogEntry {
+  id: string
+  time: number
+  level: LogLevel
+  accountId?: string
+  accountName?: string
+  message: string
+}
+
+export interface Settings {
+  concurrency: number
+  headless: boolean
+  useSystemChrome: boolean
+  actionDelayMin: number // giây (delay ngẫu nhiên giữa các thao tác)
+  actionDelayMax: number
+  warmIntervalMin: number // giờ (khoảng nghỉ mặc định giữa các phiên nuôi)
+  warmIntervalMax: number
+  commentPool: string[]
+  // Nguồn mã 2FA khi đăng nhập: sinh TOTP trên máy, lấy từ 2fa.live hoặc dịch vụ API riêng
+  twoFaMode: TwoFaMode
+  // URL mẫu dịch vụ 2FA ngoài — hỗ trợ placeholder {uid}, {key}, {secret}
+  twoFaApiUrl: string
+  // API key chung của dịch vụ (thay thế placeholder {key})
+  twoFaApiKey: string
+  // Đường dẫn tới mã trong JSON trả về, ví dụ "data.code" (để trống = tự dò token/code/otp)
+  twoFaCodePath: string
+  // Khi Facebook yêu cầu xác minh phụ (CAPTCHA / mã gửi email) mà không tự qua, chờ người dùng giải thủ công
+  manualCaptcha: boolean
+  // Thời gian chờ tối đa khi giải xác minh thủ công (phút)
+  manualCaptchaTimeoutMin: number
+  // Bố cục lưới cho các cửa sổ trình duyệt đang giữ mở (sau khi đăng nhập)
+  browserCols: number // số cửa sổ trên 1 hàng
+  browserRows: number // số hàng tối đa
+  // Các cột hiển thị trong bảng Tài khoản — chọn trong menu "Cột" trên thanh công cụ
+  accountColumns: string[]
+  // Độ rộng từng cột trong bảng Tài khoản (kéo co giãn) — lưu bền theo từng cột
+  accountColumnWidths: Record<string, number>
+}
+
+export const DEFAULT_SETTINGS: Settings = {
+  concurrency: 3,
+  headless: true,
+  useSystemChrome: true,
+  actionDelayMin: 3,
+  actionDelayMax: 9,
+  warmIntervalMin: 20,
+  warmIntervalMax: 90,
+  twoFaMode: 'local',
+  twoFaApiUrl: '',
+  twoFaApiKey: '',
+  twoFaCodePath: '',
+  manualCaptcha: false,
+  manualCaptchaTimeoutMin: 3,
+  browserCols: 3,
+  browserRows: 2,
+  accountColumns: [
+    'name',
+    'fbName',
+    'uid',
+    'pass',
+    '2fa',
+    'email',
+    'emailPassword',
+    'backupEmail',
+    'age',
+    'friends',
+    'status',
+    'proxy',
+    'cookie',
+    'browser',
+    'lastCheck',
+    'lastActive',
+    'actions'
+  ],
+  accountColumnWidths: {},
+  commentPool: [
+    'Bài viết rất hay, cảm ơn bạn đã chia sẻ!',
+    'Thông tin hữu ích quá, mình học được nhiều điều.',
+    'Chúc bạn một ngày tốt lành nhé!',
+    'Nội dung chất lượng, ủng hộ bạn!'
+  ]
+}
+
+export interface ParsedAccountInput {
+  name?: string
+  uid?: string
+  email?: string
+  emailPassword?: string
+  fbPassword?: string
+  twoFaSecret?: string
+  token?: string
+  backupEmail?: string
+  cookies: CookieItem[]
+}
+
+// Vai trò của từng cột khi dán acc full dạng uid|pass|2FA|email|... — người dùng có thể chọn thủ công
+// khi thứ tự cột của nguồn dữ liệu khác chuẩn (hệ thống tự nhận diện bị sai)
+export type AccountFieldKey =
+  | 'uid'
+  | 'xs'
+  | 'fbPassword'
+  | 'twoFaSecret'
+  | 'token'
+  | 'cookie'
+  | 'email'
+  | 'emailPassword'
+  | 'backupEmail'
+  | 'name'
+  | 'skip'
+
+export interface AddAccountsPayload {
+  text: string
+  proxyId: string | null
+  ageDays: number
+  notes: string
+  // Thứ tự cột do người dùng chọn thủ công (độ dài bằng số cột của dòng dữ liệu)
+  fieldOrder?: AccountFieldKey[]
+}
+
+export interface CheckResult {
+  status: AccountStatus
+  message: string
+  checkpointType?: CheckpointType | null
+}
+
+// Kết quả quét thông tin tài khoản (tên FB, bạn bè, 2FA, cookie mới) từ menu chuột phải
+export interface ScanResult {
+  ok: boolean
+  message: string
+  status?: AccountStatus
+}
+
+export interface ScanProgressEvent {
+  done: number
+  total: number
+  current: { id: string; name: string; ok: boolean; message: string } | null
+}
+
+export interface CheckProgressEvent {
+  done: number
+  total: number
+  current: { id: string; name: string; status: AccountStatus; message: string } | null
+}
+
+export interface LoginProgressEvent {
+  done: number
+  total: number
+  current: { id: string; name: string; ok: boolean; message: string } | null
+}
+
+export interface CheckpointProgressEvent {
+  done: number
+  total: number
+  current: { id: string; name: string; ok: boolean; message: string } | null
+}
+
+export interface ResolveCheckpointResult {
+  ok: boolean
+  message: string
+  status?: AccountStatus
+  cookies?: CookieItem[]
+  checkpointType?: CheckpointType | null
+}
+
+export interface LoginManyResult {
+  done: number
+  total: number
+  ok: number
+}
+
+export interface RunProgressEvent {
+  done: number
+  total: number
+  current: { id: string; name: string; ok: boolean; message: string } | null
+}
+
+export interface RunManyResult {
+  done: number
+  total: number
+  ok: number
+}
+
+export interface ActionResult {
+  ok: boolean
+  detail?: string
+  status?: AccountStatus
+  error?: string
+}
+
+export interface ProxyTestResult {
+  ok: boolean
+  ip?: string
+  latencyMs?: number
+  error?: string
+}
+
+export interface LoginResult {
+  ok: boolean
+  message: string
+  cookies?: CookieItem[]
+  status?: AccountStatus
+  checkpointType?: CheckpointType | null
+}
+
+export interface NewProxyInput {
+  protocol: ProxyProtocol
+  host: string
+  port: number
+  username: string
+  password: string
+}
+
+export interface Snapshot {
+  accounts: Account[]
+  proxies: ProxyInfo[]
+  logs: LogEntry[]
+  jobs: Job[]
+  folders: Folder[]
+  settings: Settings
+  // Id các tài khoản đang có cửa sổ trình duyệt được giữ mở (sau khi đăng nhập thành công)
+  openContexts: string[]
+}

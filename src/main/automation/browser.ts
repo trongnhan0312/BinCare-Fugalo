@@ -1,0 +1,289 @@
+// ===== Quản lý trình duyệt Playwright + giới hạn số phiên chạy song song =====
+
+import { screen } from 'electron'
+import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from 'playwright-core'
+import { getSettings } from '../store'
+import type { Account, CookieItem, ProxyInfo } from '../types'
+
+let browser: Browser | null = null
+let browserPromise: Promise<Browser> | null = null
+// Trạng thái headless của trình duyệt đang dùng — để cảnh báo khi cần giải CAPTCHA thủ công
+let currentHeadless = true
+
+// ---------- Theo dõi context đang được giữ mở (sau khi đăng nhập thành công) ----------
+
+const openContexts = new Map<string, BrowserContext>()
+type OpenContextsListener = () => void
+const openContextsListeners = new Set<OpenContextsListener>()
+
+function notifyOpenContextsChange(): void {
+  for (const fn of openContextsListeners) fn()
+}
+
+/** Đăng ký lắng nghe khi danh sách context đang giữ mở thay đổi; trả về hàm hủy đăng ký. */
+export function onOpenContextsChange(fn: OpenContextsListener): () => void {
+  openContextsListeners.add(fn)
+  return () => {
+    openContextsListeners.delete(fn)
+  }
+}
+
+/** Ghi nhận một context được giữ mở cho tài khoản. Nếu tài khoản đã có context mở thì đóng context cũ để tránh mở nhiều cửa sổ trùng lặp. */
+export function registerOpenContext(accountId: string, ctx: BrowserContext): void {
+  const prev = openContexts.get(accountId)
+  if (prev && prev !== ctx) {
+    void prev.close().catch(() => undefined)
+  }
+  openContexts.set(accountId, ctx)
+  ctx.on('close', () => {
+    if (openContexts.get(accountId) === ctx) {
+      openContexts.delete(accountId)
+      notifyOpenContextsChange()
+      arrangeOpenContexts()
+    }
+  })
+  notifyOpenContextsChange()
+  arrangeOpenContexts()
+}
+
+/** Danh sách id tài khoản đang có cửa sổ trình duyệt được giữ mở. */
+export function getOpenContextAccountIds(): string[] {
+  return [...openContexts.keys()]
+}
+
+/** Đóng tất cả cửa sổ trình duyệt đang giữ mở (sau đăng nhập). Trả về số cửa sổ đã đóng. */
+export async function closeAllOpenContexts(): Promise<number> {
+  const contexts = [...openContexts.values()]
+  const ids = [...openContexts.keys()]
+  await Promise.all(
+    contexts.map(async (ctx) => {
+      try {
+        await ctx.close().catch(() => undefined)
+      } catch {
+        // cửa sổ đã đóng rồi — bỏ qua
+      }
+    })
+  )
+  // ctx.on('close') đã tự xóa khỏi map; xóa nốt phần còn sót (phòng khi close không kích hoạt sự kiện)
+  for (const id of ids) openContexts.delete(id)
+  notifyOpenContextsChange()
+  arrangeOpenContexts()
+  return contexts.length
+}
+
+// ---------- Cờ "dừng toàn bộ thao tác" (đăng nhập, check, giải checkpoint...) ----------
+
+let stopRequested = false
+
+/** Người dùng bấm "Dừng" — các thao tác đang chạy (đăng nhập, check...) tự kiểm tra cờ này và thoát sớm. */
+export function requestStopAll(): void {
+  stopRequested = true
+}
+
+/** Xóa cờ dừng — gọi khi bắt đầu một đợt thao tác mới. */
+export function resetStopAll(): void {
+  stopRequested = false
+}
+
+/** Cho biết người dùng đã yêu cầu dừng toàn bộ thao tác hay chưa. */
+export function isStopRequested(): boolean {
+  return stopRequested
+}
+
+// ---------- Sắp xếp cửa sổ trình duyệt thành lưới (cols × rows theo cài đặt) ----------
+
+let arrangeTimer: NodeJS.Timeout | null = null
+
+/** Sắp xếp các cửa sổ trình duyệt đang giữ mở thành lưới. Debounce để không chạy liên tục khi đăng nhập hàng loạt. */
+export function arrangeOpenContexts(): void {
+  if (arrangeTimer) clearTimeout(arrangeTimer)
+  arrangeTimer = setTimeout(() => {
+    void doArrangeOpenContexts()
+  }, 600)
+}
+
+async function doArrangeOpenContexts(): Promise<void> {
+  // Chạy ẩn thì không có cửa sổ để sắp xếp
+  if (currentHeadless) return
+  const contexts = [...openContexts.values()]
+  if (contexts.length === 0) return
+
+  const settings = getSettings()
+  const cols = Math.max(1, Math.min(8, settings.browserCols || 3))
+  const rows = Math.max(1, Math.min(6, settings.browserRows || 2))
+
+  const pages: Page[] = []
+  for (const ctx of contexts) {
+    const page = ctx.pages().find((p) => !p.isClosed())
+    if (page) pages.push(page)
+  }
+  if (pages.length === 0) return
+
+  try {
+    // Lưu ý: workArea của Electron tính theo DIP (khớp với tọa độ cửa sổ của Chrome) nhưng chỉ dựa trên
+    // màn hình chính — cửa sổ mở ở màn hình phụ vẫn sẽ được xếp về lưới trên màn hình chính.
+    const { workArea } = screen.getPrimaryDisplay()
+    // Vượt quá lưới cấu hình thì tự mở rộng thêm hàng phía dưới
+    const totalRows = Math.max(rows, Math.ceil(pages.length / cols))
+    const width = Math.floor(workArea.width / cols)
+    const height = Math.floor(workArea.height / totalRows)
+    for (let i = 0; i < pages.length; i++) {
+      const col = i % cols
+      const row = Math.floor(i / cols)
+      await setWindowBounds(pages[i], {
+        left: workArea.x + col * width,
+        top: workArea.y + row * height,
+        width,
+        height
+      })
+    }
+  } catch {
+    // Sắp xếp thất bại không ảnh hưởng luồng chính
+  }
+}
+
+/** Đặt vị trí/kích thước cửa sổ trình duyệt qua CDP (Browser.setWindowBounds). */
+async function setWindowBounds(
+  page: Page,
+  bounds: { left: number; top: number; width: number; height: number }
+): Promise<void> {
+  try {
+    const cdp = await page.context().newCDPSession(page)
+    const { windowId } = (await cdp.send('Browser.getWindowForTarget')) as { windowId: number }
+    await cdp.send('Browser.setWindowBounds', {
+      windowId,
+      bounds: { ...bounds, windowState: 'normal' }
+    })
+    await cdp.detach()
+  } catch {
+    // Cửa sổ đã đóng hoặc trình duyệt không hỗ trợ — bỏ qua
+  }
+}
+
+const LAUNCH_ARGS = [
+  '--disable-blink-features=AutomationControlled',
+  '--disable-infobars',
+  '--no-sandbox',
+  '--disable-dev-shm-usage',
+  // Camera ảo — để tự quay video selfie khi giải checkpoint 282 xác minh danh tính
+  '--use-fake-device-for-media-stream',
+  '--use-fake-ui-for-media-stream'
+]
+
+/** Lấy (và tạo nếu cần) một trình duyệt dùng chung. */
+export function getBrowser(): Promise<Browser> {
+  if (browser) return Promise.resolve(browser)
+  if (browserPromise) return browserPromise
+
+  browserPromise = (async () => {
+    const settings = getSettings()
+    try {
+      // Khi bật "Chờ xác minh thủ công" thì bắt buộc hiện cửa sổ trình duyệt (để người dùng giải CAPTCHA)
+      const headless = settings.manualCaptcha ? false : settings.headless
+      currentHeadless = headless
+      const launchOpts = {
+        headless,
+        args: LAUNCH_ARGS,
+        timeout: 60000
+      } as const
+      if (settings.useSystemChrome) {
+        try {
+          // Ưu tiên dùng Chrome đã cài trên máy (ít bị phát hiện hơn, không cần tải browser)
+          browser = await chromium.launch({ ...launchOpts, channel: 'chrome' })
+        } catch {
+          browser = await chromium.launch(launchOpts)
+        }
+      } else {
+        browser = await chromium.launch(launchOpts)
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      throw new Error(
+        `Không thể khởi động trình duyệt. Hãy chắc chắn đã cài Google Chrome và bật "Dùng Chrome hệ thống" trong Cài đặt. Chi tiết: ${msg}`
+      )
+    }
+    browser.on('disconnected', () => {
+      browser = null
+      browserPromise = null
+      currentHeadless = true
+      // Trình duyệt thoát thì mọi context đều đóng — xóa sạch danh sách đang giữ mở
+      openContexts.clear()
+      notifyOpenContextsChange()
+    })
+    return browser
+  })()
+
+  return browserPromise
+}
+
+/** Cho biết trình duyệt đang dùng có chạy ẩn (headless) hay không. */
+export function isCurrentBrowserHeadless(): boolean {
+  return currentHeadless
+}
+
+// ---------- Semaphore giới hạn số phiên đồng thời ----------
+
+let active = 0
+const waiters: Array<() => void> = []
+
+export async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
+  const limit = Math.max(1, getSettings().concurrency)
+  if (active >= limit) {
+    await new Promise<void>((resolve) => waiters.push(resolve))
+  }
+  active += 1
+  try {
+    return await fn()
+  } finally {
+    active -= 1
+    const next = waiters.shift()
+    if (next) next()
+  }
+}
+
+// ---------- Context riêng cho từng tài khoản ----------
+
+function cookieToPlaywright(c: CookieItem): {
+  name: string
+  value: string
+  domain: string
+  path: string
+  httpOnly: boolean
+  secure: boolean
+  sameSite: 'Strict' | 'Lax' | 'None'
+} {
+  return {
+    name: c.name,
+    value: c.value,
+    domain: c.domain || '.facebook.com',
+    path: c.path || '/',
+    httpOnly: c.httpOnly,
+    secure: c.secure,
+    sameSite: c.sameSite
+  }
+}
+
+/** Tạo một browser context riêng cho tài khoản (kèm cookie + proxy nếu có). */
+export async function openContext(
+  account: Account,
+  proxy?: ProxyInfo | null,
+  opts?: { skipCookies?: boolean }
+): Promise<BrowserContext> {
+  const b = await getBrowser()
+  const contextOptions: BrowserContextOptions = {}
+  if (proxy && proxy.host) {
+    const auth = proxy.username ? { username: proxy.username, password: proxy.password } : undefined
+    contextOptions.proxy = {
+      server: `${proxy.protocol}://${proxy.host}:${proxy.port}`,
+      ...(auth ?? {})
+    }
+  }
+  // Cấp quyền camera/mic cho context — cần để trang xác minh danh tính có thể quay video selfie
+  contextOptions.permissions = ['camera', 'microphone']
+  const ctx = await b.newContext(contextOptions)
+  if (!opts?.skipCookies) {
+    const cookies = (account.cookies ?? []).map((c) => cookieToPlaywright(c))
+    if (cookies.length) await ctx.addCookies(cookies)
+  }
+  return ctx
+}
