@@ -75,6 +75,8 @@ export interface ProxyInfo {
   status: ProxyStatus
   latencyMs: number | null
   lastTest: number | null
+  // Lý do test thất bại gần nhất (để giao diện hiện tại sao proxy bị báo lỗi thay vì chỉ "Lỗi" chung chung)
+  lastError: string | null
 }
 
 export interface Job {
@@ -137,6 +139,10 @@ export interface Settings {
   manualCaptcha: boolean
   // Thời gian chờ tối đa khi giải xác minh thủ công (phút)
   manualCaptchaTimeoutMin: number
+  // Kiểm tra live: khi check theo phiên (HTTP thuần) không đọc được loại checkpoint từ HTML thô, có mở
+  // trình duyệt thật để xác định chính xác loại 282/956 hay không (tắt để check nhanh hơn nhưng loại
+  // checkpoint có thể không chính xác khi HTML thô không render được nội dung tường)
+  checkpointBrowserFallback: boolean
   // Bố cục lưới cho các cửa sổ trình duyệt đang giữ mở (sau khi đăng nhập)
   browserCols: number // số cửa sổ trên 1 hàng
   browserRows: number // số hàng tối đa
@@ -162,6 +168,7 @@ export const DEFAULT_SETTINGS: Settings = {
   twoFaCodePath: '',
   manualCaptcha: false,
   manualCaptchaTimeoutMin: 3,
+  checkpointBrowserFallback: true,
   browserCols: 3,
   browserRows: 2,
   accountColumns: [
@@ -303,6 +310,8 @@ export interface ProxyTestResult {
   ip?: string
   latencyMs?: number
   error?: string
+  // Cảnh báo khi proxy vẫn test OK nhưng có hạn chế (ví dụ chỉ hỗ trợ HTTP, không dùng được cho Facebook)
+  warning?: string
 }
 
 export interface LoginResult {

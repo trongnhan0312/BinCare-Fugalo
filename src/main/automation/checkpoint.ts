@@ -340,7 +340,7 @@ export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | nu
             return {
               ok: false,
               status: 'checkpoint',
-              checkpointType: loggedType ?? '282',
+              checkpointType: loggedType ?? account.checkpointType ?? '282',
               message: `Đã thử ${MAX_CODE_ATTEMPTS} lần không thành công — cần xử lý thủ công.${headlessHint()}`
             }
           }
@@ -354,7 +354,7 @@ export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | nu
             return {
               ok: false,
               status: 'checkpoint',
-              checkpointType: loggedType ?? '282',
+              checkpointType: loggedType ?? account.checkpointType ?? '282',
               message: `${got.error ?? 'Không đọc được mã từ email'}.${headlessHint()}`
             }
           }
@@ -558,7 +558,7 @@ export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | nu
       return {
         ok: false,
         status: 'checkpoint',
-        checkpointType: loggedType ?? '282',
+        checkpointType: loggedType ?? account.checkpointType ?? '282',
         message: `Hết thời gian (5 phút) — checkpoint ${loggedType ?? 'không xác định'} chưa được giải.${headlessHint()}`
       }
     } catch (err) {

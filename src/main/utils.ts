@@ -1,6 +1,6 @@
 // ===== Tiện ích dùng chung ở main process =====
 
-import type { AccountFieldKey, CookieItem, ParsedAccountInput } from './types'
+import type { AccountFieldKey, CookieItem, NewProxyInput, ParsedAccountInput, ProxyProtocol } from './types'
 
 let counter = 0
 
@@ -57,6 +57,31 @@ export function parseCookiesFromString(text: string): CookieItem[] {
     cookies.push({ name, value, ...BASE_COOKIE })
   }
   return cookies
+}
+
+/** Tách danh sách proxy từ chuỗi: host:port[:user:pass] hoặc scheme://host:port...
+ *  (Bản song song với parseProxies ở renderer — nếu sửa thì sửa cả 2 bên để không lệch nhau.) */
+export function parseProxies(text: string): NewProxyInput[] {
+  const out: NewProxyInput[] = []
+  for (const raw of text.split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line) continue
+    let protocol: ProxyProtocol = 'http'
+    let rest = line
+    const schemeMatch = /^(https?|socks5|socks4|socks):\/\//i.exec(line)
+    if (schemeMatch) {
+      protocol = schemeMatch[1].toLowerCase() === 'http' || schemeMatch[1].toLowerCase() === 'https' ? 'http' : 'socks5'
+      rest = line.slice(schemeMatch[0].length)
+    }
+    const parts = rest.split(':').map((s) => s.trim())
+    if (parts.length < 2) continue
+    const host = parts[0]
+    const port = Number(parts[1])
+    if (!host || !port) continue
+    const [username = '', password = ''] = parts.length >= 4 ? [parts[2], parts.slice(3).join(':')] : []
+    out.push({ protocol, host, port, username, password })
+  }
+  return out
 }
 
 /**

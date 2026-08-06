@@ -5,7 +5,7 @@ import { request as playwrightRequest } from 'playwright-core'
 import { randInt, sleep } from '../utils'
 import { openContext, withSlot } from './browser'
 import { cookiesToItems, syncAccountInfo } from './profile'
-import { addLog, getAccount, getSettings, upsertAccount } from '../store'
+import { addLog, getAccount, getProxy, getSettings, upsertAccount } from '../store'
 import { type Account, type AccountStatus, type ActionResult, type ActionType, type CheckpointType, type ProxyInfo, type ScanResult } from '../types'
 
 export const STATUS_MESSAGES: Record<AccountStatus, string> = {
@@ -104,8 +104,10 @@ export function detectCheckpointType(bodyText: string): '282' | '956' | null {
   const t = (bodyText ?? '').toLowerCase()
   // 956: tài khoản bị nghi hack — Facebook khóa và bắt đăng nhập lại bằng thiết bị từng dùng.
   // Phải kiểm tra TRƯỚC 282 vì trang này có thể chứa cụm chung như "khóa tài khoản".
+  // Gồm cả dạng bị động "Tài khoản của bạn đã bị khóa" / "Your account has been locked" —
+  // đây là tiêu đề tường 956 thực tế, nếu không có thì sẽ bị nhận nhầm thành 282 (cụm "bị khóa").
   if (
-    /đăng nhập bằng thiết bị|mở khóa tài khoản|đã khóa tài khoản của bạn|unlock your account|we('| ha)?ve locked your account|log in from a.*device|device you'?ve (previously )?(used|logged)|used to (access|log in to) this account|không thể so khớp thiết bị|cannot match the device|(can'?t|cannot|unable to) match.*(device|thiết bị)|safe to continue|not safe to continue|không an toàn (nếu|để) tiếp tục|been hacked|bị hack|secure your account|checkpoint\s*956/i.test(
+    /đăng nhập bằng thiết bị|mở khóa tài khoản|đã khóa tài khoản của bạn|tài khoản của bạn đã bị khóa|unlock your account|we('| ha)?ve locked your account|we locked your account|your account has been locked|log in from a.*device|device you'?ve (previously )?(used|logged)|used to (access|log in to) this account|không thể so khớp thiết bị|cannot match the device|(can'?t|cannot|unable to) match.*(device|thiết bị)|safe to continue|not safe to continue|không an toàn (nếu|để) tiếp tục|been hacked|bị hack|secure your account|checkpoint\s*956/i.test(
       t
     )
   ) {
@@ -138,12 +140,13 @@ export async function detectStateByUid(
   // tường) — phải xét TRƯỚC các pattern nội dung vì tường thường không chứa "temporarily unavailable"
   // và có thể chứa role="main" → nếu để các bước dưới xử lý sẽ bị nhận nhầm là live.
   if (lowerUrl.includes('/checkpoint/') || lowerUrl.includes('checkpoint.php')) {
-    return { status: 'checkpoint', checkpointType: detectCheckpointType(body) ?? '282' }
+    return { status: 'checkpoint', checkpointType: detectCheckpointType(body) }
   }
   if (UID_BANNED_RE.test(body)) return { status: 'banned' }
   if (UID_CHECKPOINT_RE.test(body)) {
-    // Trạng thái checkpoint LUÔN ghi loại 282 hoặc 956 — chưa xác định được thì mặc định 282
-    return { status: 'checkpoint', checkpointType: detectCheckpointType(body) ?? '282' }
+    // Loại checkpoint trả về null nếu tường (HTML thô không render JS) không đọc được nội dung đặc trưng
+    // 282/956 — người gọi (có thông tin acc) tự quyết định giữ loại đã biết thay vì mặc định 282
+    return { status: 'checkpoint', checkpointType: detectCheckpointType(body) }
   }
   if (UID_DEAD_RE.test(body)) return { status: 'dead' }
   // Tiêu đề trang có tên người dùng ("Tên | Facebook") — profile tồn tại → acc sống.
@@ -249,8 +252,8 @@ async function checkByUid(
         case 'checkpoint':
           return {
             status: 'checkpoint',
-            message: `Acc bị checkpoint${prefix}${res.checkpointType ? ` — loại ${res.checkpointType}` : ''}`,
-            checkpointType: res.checkpointType ?? '282'
+            message: `Acc bị checkpoint${prefix}${res.checkpointType ? ` — loại ${res.checkpointType}` : account.checkpointType ? ` — loại ${account.checkpointType} (giữ nguyên)` : ''}`,
+            checkpointType: res.checkpointType ?? account.checkpointType ?? '282'
           }
         case 'banned':
           return { status: 'banned', message: `Acc đã bị vô hiệu hóa / khóa${prefix}`, checkpointType: null }
@@ -337,8 +340,13 @@ async function checkBySession(
       // Tường checkpoint: URL chứa /checkpoint/ (Facebook chuyển hướng phiên bị checkpoint tới đây)
       const res = await detectStateByUid(resp.url(), html)
       if (res.status === 'checkpoint') {
-        const type = res.checkpointType ?? '282'
-        return { status: 'checkpoint', message: `Acc bị checkpoint — loại ${type}${prefix}`, checkpointType: type }
+        // Ưu tiên loại phát hiện được từ tường; nếu HTML thô không render JS nên không đọc được loại thì
+        // trả null — checkAccount sẽ mở trình duyệt thật để xác định chính xác 282/956 thay vì mặc định 282
+        return {
+          status: 'checkpoint',
+          message: `Acc bị checkpoint — loại ${res.checkpointType ?? 'chưa xác định'}${prefix}`,
+          checkpointType: res.checkpointType ?? null
+        }
       }
       if (res.status === 'banned') {
         return { status: 'banned', message: `Acc đã bị vô hiệu hóa / khóa${prefix}`, checkpointType: null }
@@ -365,13 +373,58 @@ async function checkBySession(
   })
 }
 
+/** Mở trình duyệt THẬT để đọc CHÍNH XÁC loại checkpoint (282/956) từ tường checkpoint đã render JS —
+ *  thứ mà check theo phiên (HTTP thuần, HTML thô không render JS) không đọc được. Dùng làm dự phòng khi
+ *  check theo phiên xác định acc bị checkpoint nhưng không đọc được loại từ HTML thô. Chậm và chiếm slot
+ *  trình duyệt nên chỉ gọi khi cần. Trả về null nếu không xác định được (không vào được tường / phiên chết). */
+async function readCheckpointTypeByBrowser(
+  account: Account,
+  proxy?: ProxyInfo | null
+): Promise<CheckpointType | null> {
+  return withSlot(async () => {
+    let ctx: BrowserContext | null = null
+    try {
+      ctx = await openContext(account, proxy)
+      const page = await ctx.newPage()
+      page.setDefaultTimeout(20000)
+      // Vào thẳng hồ sơ theo UID — nếu acc bị checkpoint, Facebook đưa thẳng tới tường checkpoint
+      const url = account.uid
+        ? `https://www.facebook.com/profile.php?id=${encodeURIComponent(account.uid)}`
+        : 'https://www.facebook.com/'
+      const state = await navigateAndWaitForState(page, url, 20000)
+      if (state !== 'checkpoint') return null
+      // Tường checkpoint là SPA — nội dung đặc trưng 282/956 render sau vài giây, thử đọc lại nhiều lần.
+      // Dùng detectState (chứ không phải URL /checkpoint/) để bỏ cuộc: tường có thể render ngay tại URL
+      // hiện tại không đổi /checkpoint/, và cũng để thoát sớm nếu acc đã được mở khóa giữa chừng.
+      const deadline = Date.now() + 12_000
+      while (Date.now() < deadline) {
+        const bodyText = (await page.locator('body').innerText().catch(() => '')).slice(0, 6000)
+        const type = detectCheckpointType(bodyText)
+        if (type) return type
+        // Đã rời tường checkpoint (đã mở khóa giữa chừng) thì không đọc được nữa
+        if ((await detectState(page)) !== 'checkpoint') return null
+        await sleep(randInt(1500, 2500))
+      }
+      return null
+    } catch {
+      return null
+    } finally {
+      await ctx?.close().catch(() => undefined)
+    }
+  })
+}
+
 /** Kiểm tra một tài khoản còn sống hay không.
  *  Luôn check bằng UID qua HTTP thuần (không mở trình duyệt) — nhanh, không chiếm slot trình duyệt,
- *  phù hợp check hàng loạt. UID lấy từ trường uid hoặc từ cookie c_user nếu hệ thống chưa lưu. */
+ *  phù hợp check hàng loạt. UID lấy từ trường uid hoặc từ cookie c_user nếu hệ thống chưa lưu.
+ *  Mọi request check đều phải ra internet bằng đúng proxy đã gán (tránh Facebook quét theo IP) —
+ *  nếu caller không truyền proxy thì tự lấy từ account.proxyId. */
 export async function checkAccount(
   account: Account,
   proxy?: ProxyInfo | null
 ): Promise<{ status: AccountStatus; message: string; checkpointType?: CheckpointType | null }> {
+  // Tự lấy proxy từ proxyId của acc nếu caller không truyền — check HTTP cũng qua proxy chứ không lọt IP thật
+  proxy = proxy ?? (account.proxyId ? getProxy(account.proxyId) ?? null : null)
   // UID thật của acc: ưu tiên trường uid, dự phòng lấy từ cookie c_user (giá trị chính là UID)
   let uid = (account.uid ?? '').trim()
   if (!uid) {
@@ -407,7 +460,38 @@ export async function checkAccount(
     // trạng thái checkpoint/review cũ khi acc đã hết checkpoint). Cookie chết/thiếu phiên/bị chặn →
     // checkBySession trả null → rơi xuống check theo UID (hồ sơ công khai) và áp guard như cũ.
     const sessionRes = await checkBySession({ ...account, uid }, proxy)
-    if (sessionRes) return sessionRes
+    if (sessionRes) {
+      // Tường checkpoint đã xác định được nhưng HTML thô không render JS nên không đọc được loại
+      // (282/956) → mở trình duyệt thật đọc tường đã render để xác định chính xác loại checkpoint,
+      // thay vì chỉ giữ loại cũ mặc định. Trình duyệt cũng không đọc được thì giữ loại đã biết của acc.
+      if (sessionRes.status === 'checkpoint' && !sessionRes.checkpointType) {
+        // Chỉ mở trình duyệt thật khi người dùng BẬT tùy chọn trong Cài đặt — tắt đi để check nhanh hơn
+        // (không bật cửa sổ Chrome) nhưng loại checkpoint có thể không xác định chính xác được.
+        const fallbackEnabled = getSettings().checkpointBrowserFallback
+        if (fallbackEnabled) {
+          addLog('info', `[${account.name}] Không đọc được loại checkpoint từ HTML thô — mở trình duyệt để xác định chính xác loại...`)
+          const browserType = await readCheckpointTypeByBrowser({ ...account, uid }, proxy)
+          if (browserType) {
+            return {
+              ...sessionRes,
+              checkpointType: browserType,
+              message: `Acc bị checkpoint — loại ${browserType} (check theo phiên + trình duyệt)`
+            }
+          }
+        }
+        // Trình duyệt không được bật / không đọc được → giữ loại đã biết của acc (nếu có), báo rõ trong log
+        const known = account.checkpointType
+        const via = fallbackEnabled ? 'check theo phiên + trình duyệt' : 'check theo phiên'
+        return {
+          ...sessionRes,
+          checkpointType: known ?? null,
+          message: known
+            ? `Acc bị checkpoint — không đọc được loại, giữ loại ${known} đã biết (${via})`
+            : `Acc bị checkpoint — không xác định được loại (${via})`
+        }
+      }
+      return sessionRes
+    }
     return guard(await checkByUid({ ...account, uid }, proxy))
   }
   return { status: 'unknown', message: 'Acc chưa có UID và cookie c_user — không kiểm tra được' }

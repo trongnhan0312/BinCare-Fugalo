@@ -3,7 +3,7 @@
 import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { readFileSync, writeFileSync } from 'node:fs'
 import * as store from './store'
-import { parseAccountLine, uid } from './utils'
+import { parseAccountLine, parseProxies, uid } from './utils'
 import { applyActionResult, checkAccount, runAction, scanAccountInfo, STATUS_MESSAGES } from './automation/actions'
 import {
   arrangeOpenContexts,
@@ -100,7 +100,9 @@ async function runChecks(accounts: Account[]): Promise<{ done: number; total: nu
         store.upsertAccount({
           ...cur,
           status: result.status,
-          checkpointType: result.checkpointType ?? '282',
+          // Chỉ ghi loại checkpoint khi acc thực sự checkpoint; nếu kết quả không xác định loại thì giữ
+          // loại đã biết của acc (tránh đổi nhầm 956 thành 282 khi check live), còn live thì xóa loại cũ
+          checkpointType: result.status === 'checkpoint' ? result.checkpointType ?? cur.checkpointType ?? '282' : null,
           lastCheck: Date.now(),
           error: result.status === 'unknown' ? result.message : undefined
         })
@@ -134,7 +136,8 @@ function persistCheckpointResult(id: string, result: ResolveCheckpointResult): v
   store.upsertAccount({
     ...cur,
     ...(result.status ? { status: result.status, lastCheck: Date.now() } : {}),
-    checkpointType: result.checkpointType ?? '282',
+    // Giữ loại đã biết của acc nếu kết quả giải không xác định loại (tránh đè 956 thành 282)
+    checkpointType: result.checkpointType ?? cur.checkpointType ?? '282',
     error: result.message
   })
 }
@@ -152,7 +155,7 @@ async function runLogin(acc: Account): Promise<LoginResult> {
         cookies: result.cookies,
         uid: cur.uid || cUserCookie?.value || '',
         status: result.ok ? 'live' : result.status ?? 'unknown',
-        checkpointType: result.checkpointType ?? '282',
+        checkpointType: result.ok ? null : result.checkpointType ?? cur.checkpointType ?? '282',
         lastCheck: Date.now(),
         error: result.ok ? undefined : result.message
       })
@@ -164,7 +167,7 @@ async function runLogin(acc: Account): Promise<LoginResult> {
       store.upsertAccount({
         ...cur,
         status: result.status ?? cur.status,
-        checkpointType: result.checkpointType ?? '282',
+        checkpointType: result.checkpointType ?? cur.checkpointType ?? '282',
         lastCheck: Date.now(),
         error: result.message
       })
@@ -259,6 +262,47 @@ export function registerIpc(): void {
     return true
   })
 
+  // Gán proxy HÀNG LOẠT: dán danh sách proxy → lưu tất cả vào store → phân đều cho các acc đang chọn
+  // theo chế độ 1 proxy / 1 acc (nếu proxy ít hơn acc thì dùng lại vòng tròn; chỉ 1 proxy thì tất cả
+  // acc dùng chung proxy đó). Trả về số proxy đã lưu + số acc đã được gán + danh sách id proxy mới
+  // (để giao diện tự kiểm tra sống/chết ngay sau khi gán).
+  ipcMain.handle(
+    'accounts:assignProxiesMany',
+    (
+      _e,
+      payload: { text: string; accountIds: string[] }
+    ): { saved: number; assigned: number; proxyIds: string[] } => {
+      const items = parseProxies(payload.text ?? '')
+      if (items.length === 0) return { saved: 0, assigned: 0, proxyIds: [] }
+      const created: ProxyInfo[] = items.map((i) => ({
+        id: uid('px'),
+        protocol: i.protocol,
+        host: String(i.host).trim(),
+        port: Number(i.port),
+        username: i.username ?? '',
+        password: i.password ?? '',
+        status: 'untested',
+        latencyMs: null,
+        lastTest: null,
+        lastError: null
+      }))
+      store.addProxies(created)
+      const ids = payload.accountIds ?? []
+      let assigned = 0
+      // 1 acc / 1 proxy — mỗi proxy chỉ gán cho ĐÚNG 1 acc, gán tuần tự theo thứ tự acc đang chọn.
+      // Nếu số acc nhiều hơn số proxy thì các acc cuối không được gán (KHÔNG dùng chung / dùng lại vòng tròn).
+      for (let i = 0; i < ids.length; i++) {
+        const acc = store.getAccount(ids[i])
+        const proxy = i < created.length ? created[i] : undefined
+        if (acc && proxy) {
+          store.upsertAccount({ ...acc, proxyId: proxy.id })
+          assigned += 1
+        }
+      }
+      return { saved: created.length, assigned, proxyIds: created.map((p) => p.id) }
+    }
+  )
+
   ipcMain.handle('accounts:setFolder', (_e, ids: string[], folderId: string | null): boolean => {
     store.setAccountsFolder(ids, folderId)
     return true
@@ -309,7 +353,8 @@ export function registerIpc(): void {
       store.upsertAccount({
         ...cur,
         status: result.status,
-        checkpointType: result.checkpointType ?? '282',
+        // Chỉ ghi loại checkpoint khi acc thực sự checkpoint; giữ loại đã biết nếu kết quả không xác định
+        checkpointType: result.status === 'checkpoint' ? result.checkpointType ?? cur.checkpointType ?? '282' : null,
         lastCheck: Date.now(),
         error: result.status === 'unknown' ? result.message : undefined
       })
@@ -452,14 +497,16 @@ export function registerIpc(): void {
       password: i.password ?? '',
       status: 'untested',
       latencyMs: null,
-      lastTest: null
+      lastTest: null,
+      lastError: null
     }))
     if (created.length) store.addProxies(created)
     return created.length
   })
 
   ipcMain.handle('proxies:update', (_e, p: ProxyInfo): boolean => {
-    if (p?.id) store.upsertProxy(p)
+    // Sửa proxy → trạng thái cũ (kể cả lỗi) không còn đúng nữa, đưa về "chưa kiểm tra" để test lại
+    if (p?.id) store.upsertProxy({ ...p, status: 'untested', latencyMs: null, lastTest: null, lastError: null })
     return true
   })
 
@@ -472,7 +519,13 @@ export function registerIpc(): void {
     const p = store.getProxy(id)
     if (!p) return { ok: false, error: 'Không tìm thấy proxy' }
     const result = await testProxy(p)
-    store.upsertProxy({ ...p, status: result.ok ? 'ok' : 'fail', latencyMs: result.latencyMs ?? null, lastTest: Date.now() })
+    store.upsertProxy({
+      ...p,
+      status: result.ok ? 'ok' : 'fail',
+      latencyMs: result.latencyMs ?? null,
+      lastTest: Date.now(),
+      lastError: result.ok ? null : (result.error ?? '').slice(0, 300) || null
+    })
     return result
   })
 
@@ -485,12 +538,45 @@ export function registerIpc(): void {
         const result = await testProxy(p)
         const cur = store.getProxy(p.id)
         if (cur) {
-          store.upsertProxy({ ...cur, status: result.ok ? 'ok' : 'fail', latencyMs: result.latencyMs ?? null, lastTest: Date.now() })
+          store.upsertProxy({
+            ...cur,
+            status: result.ok ? 'ok' : 'fail',
+            latencyMs: result.latencyMs ?? null,
+            lastTest: Date.now(),
+            lastError: result.ok ? null : (result.error ?? '').slice(0, 300) || null
+          })
         }
         done += 1
       })
     )
     return { done, total }
+  })
+
+  // Kiểm tra nhanh một danh sách proxy cụ thể (dùng để test proxy vừa gán cho acc).
+  // Chạy song song giới hạn bởi withSlot — trả về số lượng sống/chết để giao diện báo kết quả.
+  ipcMain.handle('proxies:testMany', async (_e, ids: string[]): Promise<{ done: number; total: number; ok: number }> => {
+    const list = store.listProxies().filter((p) => (ids ?? []).includes(p.id))
+    let done = 0
+    let ok = 0
+    const total = list.length
+    await Promise.all(
+      list.map(async (p) => {
+        const result = await testProxy(p)
+        const cur = store.getProxy(p.id)
+        if (cur) {
+          store.upsertProxy({
+            ...cur,
+            status: result.ok ? 'ok' : 'fail',
+            latencyMs: result.latencyMs ?? null,
+            lastTest: Date.now(),
+            lastError: result.ok ? null : (result.error ?? '').slice(0, 300) || null
+          })
+        }
+        done += 1
+        if (result.ok) ok += 1
+      })
+    )
+    return { done, total, ok }
   })
 
   // ---------- Thư mục ----------

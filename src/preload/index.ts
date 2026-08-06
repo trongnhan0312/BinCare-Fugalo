@@ -29,6 +29,9 @@ const api = {
     update: (acc: Account): Promise<boolean> => ipcRenderer.invoke('accounts:update', acc),
     remove: (ids: string[]): Promise<boolean> => ipcRenderer.invoke('accounts:remove', ids),
     setProxy: (ids: string[], proxyId: string | null): Promise<boolean> => ipcRenderer.invoke('accounts:setProxy', ids, proxyId),
+    // Gán proxy hàng loạt: dán danh sách proxy → lưu + phân đều (1 proxy/acc, dùng lại vòng tròn)
+    assignProxiesMany: (payload: { text: string; accountIds: string[] }): Promise<{ saved: number; assigned: number; proxyIds: string[] }> =>
+      ipcRenderer.invoke('accounts:assignProxiesMany', payload),
     setFolder: (ids: string[], folderId: string | null): Promise<boolean> => ipcRenderer.invoke('accounts:setFolder', ids, folderId),
     check: (ids: string[]): Promise<{ done: number; total: number }> => ipcRenderer.invoke('accounts:check', ids),
     scanInfoMany: (ids: string[]): Promise<RunManyResult> => ipcRenderer.invoke('accounts:scanInfoMany', ids),
@@ -58,7 +61,8 @@ const api = {
     update: (p: ProxyInfo): Promise<boolean> => ipcRenderer.invoke('proxies:update', p),
     remove: (ids: string[]): Promise<boolean> => ipcRenderer.invoke('proxies:remove', ids),
     test: (id: string): Promise<ProxyTestResult> => ipcRenderer.invoke('proxies:test', id),
-    testAll: (): Promise<{ done: number; total: number }> => ipcRenderer.invoke('proxies:testAll')
+    testAll: (): Promise<{ done: number; total: number }> => ipcRenderer.invoke('proxies:testAll'),
+    testMany: (ids: string[]): Promise<{ done: number; total: number; ok: number }> => ipcRenderer.invoke('proxies:testMany', ids)
   },
   logs: {
     list: (): Promise<LogEntry[]> => ipcRenderer.invoke('logs:list'),

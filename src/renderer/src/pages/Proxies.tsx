@@ -119,8 +119,9 @@ export function Proxies(): JSX.Element {
     setTesting((prev) => new Set(prev).add(id))
     try {
       const res = await window.api.proxies.test(id)
-      if (res.ok) notify('success', `Proxy hoạt động — IP: ${res.ip ?? '?'} · ${res.latencyMs}ms`)
-      else notify('error', `Proxy lỗi: ${res.error ?? 'không kết nối được'}`)
+      if (res.ok) {
+        notify('success', `Proxy hoạt động — IP: ${res.ip ?? '?'} · ${res.latencyMs}ms${res.warning ? ` (${res.warning})` : ''}`)
+      } else notify('error', `Proxy lỗi: ${res.error ?? 'không kết nối được'}`)
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Kiểm tra thất bại')
     } finally {
@@ -296,9 +297,14 @@ export function Proxies(): JSX.Element {
                         </span>
                       )}
                       {p.status === 'fail' && (
-                        <span className="badge badge-fail">
+                        <span className="badge badge-fail" title={p.lastError ?? 'Không kết nối được qua proxy'}>
                           <span className="dot" style={{ background: '#ef4444' }} /> Lỗi
                         </span>
+                      )}
+                      {p.status === 'fail' && p.lastError && (
+                        <div className="cell-sub" style={{ color: '#f87171', maxWidth: 260 }} title={p.lastError}>
+                          {p.lastError}
+                        </div>
                       )}
                       {p.status === 'untested' && <span className="badge badge-neutral">Chưa kiểm tra</span>}
                     </td>

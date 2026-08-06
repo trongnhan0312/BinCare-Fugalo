@@ -9,6 +9,7 @@ import {
   fmtRelative,
   formatPreviewLabel,
   menuPosition,
+  parseProxies,
   previewAccounts,
   STATUS_META
 } from '../utils'
@@ -398,10 +399,11 @@ export function Accounts(): JSX.Element {
   const selScannable = selectedAccounts.some(
     (a) => a.cookies.length > 0 || (a.fbPassword && (a.uid || a.email))
   )
-  // Có thể chạy kế hoạch: có ít nhất 1 kế hoạch đang bật và ít nhất 1 acc khả dụng (không banned/dead)
+  // Có thể chạy kế hoạch: có ít nhất 1 kế hoạch đang bật và ít nhất 1 acc khả dụng (không banned/dead),
+  // và không đang có đợt chạy kế hoạch nào khác (popup đóng ngay khi bấm Chạy nên phải chặn chạy đè)
   const enabledJobsCount = jobs.filter((j) => j.enabled).length
   const selRunPlanable =
-    enabledJobsCount > 0 && selectedAccounts.some((a) => a.status !== 'banned' && a.status !== 'dead')
+    enabledJobsCount > 0 && !runProgress?.current && selectedAccounts.some((a) => a.status !== 'banned' && a.status !== 'dead')
   // Số acc đang chọn ở trạng thái checkpoint / chờ xét duyệt — để bật mục "Giải checkpoint"
   const selCheckpointCount = selectedAccounts.filter((a) => a.status === 'checkpoint' || a.status === 'review').length
 
@@ -1009,8 +1011,8 @@ export function Accounts(): JSX.Element {
             <button className="btn btn-sm" onClick={() => void doLoginMany([...selected])} disabled={batchLogging || loginIds.size > 0}>
               <KeyRound size={14} /> Đăng nhập ({selected.size})
             </button>
-            <button className="btn btn-sm" onClick={() => setProxyOpen(true)}>
-              <Globe size={14} /> Gán proxy ({selected.size})
+            <button className="btn btn-sm" onClick={() => setProxyOpen(true)} title="Dán danh sách proxy để lưu + phân đều, hoặc chọn proxy đã lưu dùng chung">
+              <Globe size={14} /> Gán proxy hàng loạt ({selected.size})
             </button>
             <button className="btn btn-sm" onClick={() => void doCheck([...selected])}>
               <Play size={14} /> Kiểm tra Live ({selected.size})
@@ -1561,8 +1563,12 @@ export function Accounts(): JSX.Element {
           >
             <Workflow size={14} /> Chạy kế hoạch tự động hóa
           </button>
-          <button className="context-menu-item" onClick={() => runMenuAction(() => setProxyOpen(true))}>
-            <Globe size={14} /> Gán proxy
+          <button
+            className="context-menu-item"
+            onClick={() => runMenuAction(() => setProxyOpen(true))}
+            title="Dán danh sách proxy → lưu + phân đều cho acc đang chọn, hoặc chọn proxy đã lưu dùng chung"
+          >
+            <Globe size={14} /> Gán proxy hàng loạt
           </button>
           {/* Thêm vào thư mục — di chuột vào sẽ hiện menu con liệt kê các thư mục đã tạo */}
           <div
@@ -1904,6 +1910,10 @@ function AddAccountModal({ open, onClose }: { open: boolean; onClose: () => void
 
 // ============ Gán proxy hàng loạt ============
 
+// ============ Gán proxy hàng loạt ============
+// Hai chế độ: (1) dán danh sách proxy mới → lưu + phân đều cho acc (1 proxy/acc, dùng lại vòng tròn
+// nếu proxy ít hơn acc; chỉ 1 proxy thì tất cả acc dùng chung); (2) chọn proxy đã lưu → gán cho tất cả
+// acc đang chọn. Giúp mỗi acc có IP riêng để tránh Facebook quét/bám theo dấu vết chung.
 function AssignProxyModal({
   open,
   onClose,
@@ -1917,12 +1927,61 @@ function AssignProxyModal({
 }): JSX.Element | null {
   const proxies = useApp((s) => s.proxies)
   const notify = useApp((s) => s.notify)
-  const [proxyId, setProxyId] = useState<string>('')
+  const [mode, setMode] = useState<'paste' | 'saved'>('paste')
+  const [text, setText] = useState('')
+  const [proxyId, setProxyId] = useState('')
+  // Đang tự kiểm tra sống/chết các proxy vừa gán (hiện spinner + dòng trạng thái)
+  const [testing, setTesting] = useState(false)
+
+  const parsed = useMemo(() => parseProxies(text), [text])
+
+  // Dự kiến phân bổ khi dán danh sách: ĐÚNG CHÍNH SÁCH "1 acc chỉ dùng 1 proxy" — mỗi acc nhận 1 proxy
+  // RIÊNG, không dùng lại vòng tròn. Nếu proxy ít hơn acc thì chỉ gán được cho số acc bằng số proxy.
+  const distribution =
+    parsed.length === 0
+      ? null
+      : parsed.length >= ids.length
+        ? `Mỗi acc 1 proxy riêng (${ids.length}/${parsed.length})`
+        : `Chỉ đủ proxy cho ${parsed.length}/${ids.length} acc — ${ids.length - parsed.length} acc còn lại KHÔNG được gán (1 acc chỉ dùng 1 proxy)`
 
   const submit = async (): Promise<void> => {
     try {
-      await window.api.accounts.setProxy(ids, proxyId || null)
-      notify('success', `Đã gán proxy cho ${ids.length} tài khoản`)
+      let testIds: string[] = []
+      if (mode === 'paste') {
+        if (parsed.length === 0) {
+          notify('error', 'Không nhận diện được proxy nào. Định dạng: host:port hoặc host:port:user:pass')
+          return
+        }
+        const res = await window.api.accounts.assignProxiesMany({ text, accountIds: ids })
+        notify(
+          'success',
+          res.saved > 0 && res.assigned > 0
+            ? `Đã lưu ${res.saved} proxy và gán cho ${res.assigned} tài khoản`
+            : 'Không có tài khoản nào được gán proxy'
+        )
+        testIds = res.proxyIds
+      } else {
+        await window.api.accounts.setProxy(ids, proxyId || null)
+        notify('success', `Đã gán proxy cho ${ids.length} tài khoản`)
+        if (proxyId) testIds = [proxyId]
+      }
+      // Tự động kiểm tra proxy vừa gán để biết proxy nào sống/chết
+      if (testIds.length > 0) {
+        setTesting(true)
+        try {
+          const res = await window.api.proxies.testMany(testIds)
+          notify(
+            res.ok === res.total && res.total > 0 ? 'success' : res.ok > 0 ? 'warn' : 'error',
+            res.total > 0
+              ? `Đã kiểm tra ${res.total} proxy vừa gán — sống ${res.ok}, chết ${res.total - res.ok}`
+              : 'Không có proxy nào được kiểm tra'
+          )
+        } finally {
+          setTesting(false)
+        }
+      }
+      setText('')
+      setProxyId('')
       onDone()
       onClose()
     } catch (err) {
@@ -1934,31 +1993,89 @@ function AssignProxyModal({
     <Modal
       open={open}
       onClose={onClose}
-      title="Gán proxy cho tài khoản"
-      subtitle={`Áp dụng cho ${ids.length} tài khoản đang chọn`}
+      title="Gán proxy hàng loạt"
+      subtitle={`Áp dụng cho ${ids.length} tài khoản đang chọn — mỗi acc dùng IP riêng để tránh bị Facebook quét`}
       footer={
         <>
-          <button className="btn" onClick={onClose}>
+          <button className="btn" onClick={onClose} disabled={testing}>
             Hủy
           </button>
-          <button className="btn btn-primary" onClick={() => void submit()}>
-            <Globe size={15} /> Gán proxy
+          <button
+            className="btn btn-primary"
+            onClick={() => void submit()}
+            disabled={testing}
+            title={mode === 'saved' && !proxyId ? 'Chọn "— Không dùng proxy —" để gỡ proxy khỏi các acc đang chọn' : undefined}
+          >
+            {testing ? (
+              <span className="spinner" />
+            ) : (
+              <Globe size={15} />
+            )}{' '}
+            {testing
+              ? 'Đang kiểm tra proxy...'
+              : mode === 'paste'
+                ? `Lưu ${parsed.length || ''} proxy & gán cho ${ids.length} acc`
+                : `Gán proxy cho ${ids.length} acc`}
           </button>
         </>
       }
     >
-      <div className="field">
-        <label>Chọn proxy</label>
-        <select className="select" value={proxyId} onChange={(e) => setProxyId(e.target.value)}>
-          <option value="">— Không dùng proxy —</option>
-          {proxies.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.host}:{p.port} · {p.protocol.toUpperCase()} {p.status === 'ok' ? `✓ ${p.latencyMs}ms` : ''}
-            </option>
-          ))}
-        </select>
-        {proxies.length === 0 && <span className="hint">Bạn chưa có proxy nào — thêm proxy ở trang Proxy trước.</span>}
+      {/* Đang kiểm tra proxy vừa gán */}
+      {testing && (
+        <div className="field" style={{ marginBottom: 14 }}>
+          <span className="hint">
+            Đang kiểm tra sống/chết các proxy vừa gán — mỗi proxy mở một kết nối thử. Kết quả sẽ hiện sau vài giây.
+          </span>
+        </div>
+      )}
+
+      {/* Chọn chế độ */}
+      <div style={{ display: 'flex', gap: 6, marginBottom: 14 }}>
+        <button
+          className={`btn btn-sm ${mode === 'paste' ? 'btn-primary' : ''}`}
+          onClick={() => setMode('paste')}
+          title="Dán danh sách proxy — app tự lưu và phân đều cho từng acc"
+        >
+          <Upload size={13} /> Dán danh sách proxy
+        </button>
+        <button
+          className={`btn btn-sm ${mode === 'saved' ? 'btn-primary' : ''}`}
+          onClick={() => setMode('saved')}
+          title="Chọn 1 proxy đã lưu để dùng chung cho tất cả acc đang chọn"
+        >
+          <Globe size={13} /> Chọn proxy đã lưu
+        </button>
       </div>
+
+      {mode === 'paste' ? (
+        <div className="field">
+          <label>Danh sách proxy (mỗi dòng một proxy)</label>
+          <textarea
+            className="textarea mono"
+            rows={8}
+            placeholder={'103.12.34.56:8080\n45.67.89.10:3128:username:password\nsocks5://198.51.100.7:1080:user:pass'}
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+          />
+          <span className="hint">
+            {parsed.length > 0 ? `Nhận diện ${parsed.length} proxy hợp lệ · ${distribution}. ` : ''}
+            Định dạng: <code>host:port</code> · <code>host:port:user:pass</code> · <code>socks5://host:port</code>
+          </span>
+        </div>
+      ) : (
+        <div className="field">
+          <label>Chọn proxy</label>
+          <select className="select" value={proxyId} onChange={(e) => setProxyId(e.target.value)}>
+            <option value="">— Không dùng proxy —</option>
+            {proxies.map((p) => (
+              <option key={p.id} value={p.id}>
+                {p.host}:{p.port} · {p.protocol.toUpperCase()} {p.status === 'ok' ? `✓ ${p.latencyMs}ms` : ''}
+              </option>
+            ))}
+          </select>
+          {proxies.length === 0 && <span className="hint">Bạn chưa có proxy nào — dùng chế độ "Dán danh sách proxy" để thêm mới.</span>}
+        </div>
+      )}
     </Modal>
   )
 }
@@ -2113,27 +2230,25 @@ function RunJobModal({ open, ids, onClose }: { open: boolean; ids: string[]; onC
   const jobs = useApp((s) => s.jobs)
   const notify = useApp((s) => s.notify)
   const [jobId, setJobId] = useState('')
-  const [running, setRunning] = useState(false)
 
   const enabledJobs = jobs.filter((j) => j.enabled)
 
-  const run = async (): Promise<void> => {
+  // Bấm "Chạy" → ẩn popup chọn kịch bản NGAY (kịch bản chạy nền, theo dõi qua card tiến trình + log)
+  const run = (): void => {
     if (!jobId) {
       notify('error', 'Vui lòng chọn một kế hoạch')
       return
     }
-    setRunning(true)
-    try {
-      const res = await window.api.jobs.runOnce(jobId, ids)
-      if (res.total === 0) notify('warn', 'Không có acc khả dụng (acc đã chọn đều bị khóa hoặc cookie chết)')
-      else notify(res.ok > 0 ? 'success' : 'warn', `Đã chạy kế hoạch trên ${res.done}/${res.total} acc — thành công ${res.ok}`)
-      setJobId('')
-      onClose()
-    } catch (err) {
-      notify('error', err instanceof Error ? err.message : 'Chạy kế hoạch thất bại')
-    } finally {
-      setRunning(false)
-    }
+    const chosen = jobId
+    setJobId('')
+    onClose()
+    void window.api.jobs
+      .runOnce(chosen, ids)
+      .then((res) => {
+        if (res.total === 0) notify('warn', 'Không có acc khả dụng (acc đã chọn đều bị khóa hoặc cookie chết)')
+        else notify(res.ok > 0 ? 'success' : 'warn', `Đã chạy kế hoạch trên ${res.done}/${res.total} acc — thành công ${res.ok}`)
+      })
+      .catch((err) => notify('error', err instanceof Error ? err.message : 'Chạy kế hoạch thất bại'))
   }
 
   return (
@@ -2147,9 +2262,8 @@ function RunJobModal({ open, ids, onClose }: { open: boolean; ids: string[]; onC
           <button className="btn" onClick={onClose}>
             Hủy
           </button>
-          <button className="btn btn-primary" onClick={() => void run()} disabled={running || !jobId}>
-            {running ? <span className="spinner" /> : <Workflow size={15} />}
-            Chạy trên {ids.length} acc
+          <button className="btn btn-primary" onClick={() => run()} disabled={!jobId}>
+            <Workflow size={15} /> Chạy trên {ids.length} acc
           </button>
         </>
       }

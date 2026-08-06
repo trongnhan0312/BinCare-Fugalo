@@ -67,6 +67,7 @@ export function SettingsPage(): JSX.Element {
         twoFaCodePath: form.twoFaCodePath ?? '',
         manualCaptcha: form.manualCaptcha,
         manualCaptchaTimeoutMin: Math.max(1, Math.min(15, form.manualCaptchaTimeoutMin || 3)),
+        checkpointBrowserFallback: form.checkpointBrowserFallback,
         browserCols: Math.max(1, Math.min(8, form.browserCols || 3)),
         browserRows: Math.max(1, Math.min(6, form.browserRows || 2))
       })
@@ -114,6 +115,19 @@ export function SettingsPage(): JSX.Element {
           <span className="hint">
             Tắt để mọi thao tác (đăng nhập, giải checkpoint, quét thông tin...) hiện cửa sổ Google Chrome. Thay đổi
             có hiệu lực ngay ở lần mở trình duyệt kế tiếp — không cần khởi động lại app.
+          </span>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={form.checkpointBrowserFallback}
+              onChange={(e) => set('checkpointBrowserFallback', e.target.checked)}
+            />
+            Xác định chính xác loại checkpoint bằng trình duyệt thật khi check live
+          </label>
+          <span className="hint">
+            Khi Kiểm tra Live thấy acc bị checkpoint mà nội dung tường (HTML thô) không đọc được loại 282/956, app mở
+            Google Chrome để đọc chính xác loại từ tường đã render. Tắt để check nhanh hơn (không bật cửa sổ Chrome)
+            nhưng loại checkpoint có thể giữ nguyên giá trị cũ hoặc mặc định 282.
           </span>
         </div>
       </div>
@@ -286,7 +300,7 @@ export function SettingsPage(): JSX.Element {
               Số cửa sổ trình duyệt trên 1 hàng: <b className="highlight">{form.browserCols}</b>
             </label>
             <input type="range" min={1} max={8} value={form.browserCols} onChange={(e) => set('browserCols', Number(e.target.value))} />
-            <span className="hint">Các cửa sổ trình duyệt đang giữ mở (sau khi đăng nhập) sẽ được xếp thành lưới theo tỉ lệ này.</span>
+            <span className="hint">Mọi cửa sổ trình duyệt được mở ra (đăng nhập, chạy kịch bản, quét thông tin, giải checkpoint...) sẽ được xếp thành lưới theo tỉ lệ này.</span>
           </div>
           <div className="field">
             <label>
