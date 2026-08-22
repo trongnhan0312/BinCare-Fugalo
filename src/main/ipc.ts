@@ -369,29 +369,19 @@ export function registerIpc(): void {
       filters: [{ name: 'Text', extensions: ['txt'] }]
     })
     if (res.canceled || !res.filePath) return null
-    // Xuất thông tin chi tiết từng acc ra TXT
-    const lines: string[] = []
-    lines.push('=== BINCARE ACCOUNT EXPORT ===')
-    lines.push(`Ngày xuất: ${new Date().toLocaleString('vi-VN')}`)
-    lines.push(`Số tài khoản: ${accounts.length}`)
-    lines.push('')
-    accounts.forEach((acc, idx) => {
-      lines.push(`--- Account ${idx + 1} ---`)
-      lines.push(`Tên: ${acc.name || '(chưa có)'}`)
-      lines.push(`UID: ${acc.uid || '(chưa có)'}`)
-      lines.push(`Email: ${acc.email || '(chưa có)'}`)
-      lines.push(`Mật khẩu FB: ${acc.fbPassword || '(chưa có)'}`)
-      lines.push(`Mật khẩu email: ${acc.emailPassword || '(chưa có)'}`)
-      lines.push(`Trạng thái: ${acc.status || 'unknown'}`)
-      lines.push(`Checkpoint: ${acc.checkpointType || 'Không'}`)
-      lines.push(`2FA: ${acc.twoFaSecret || '(chưa có)'}`)
-      lines.push(`Thư mục: ${acc.folderId || '(chưa xếp)'}`)
-      lines.push(`Proxy: ${acc.proxyId || '(không dùng)'}`)
-      lines.push(`Cookie: ${acc.cookies.length > 0 ? `${acc.cookies.length} cookie` : '(chưa có)'}`)
-      lines.push(`Ghi chú: ${acc.notes || '(không có)'}`)
-      lines.push(`Lần check cuối: ${acc.lastCheck ? new Date(acc.lastCheck).toLocaleString('vi-VN') : '(chưa check)'}`)
-      if (acc.error) lines.push(`Lỗi: ${acc.error}`)
-      lines.push('')
+    // Xuất theo định dạng acc gốc (pipe-separated): uid|password|2fa|token|cookie|email|pass_email|backup_email
+    const lines: string[] = accounts.map((acc) => {
+      const cookieStr = acc.cookies.map((c) => `${c.name}=${c.value}`).join(';')
+      return [
+        acc.uid || '',
+        acc.fbPassword || '',
+        acc.twoFaSecret || '',
+        acc.token || '',
+        cookieStr,
+        acc.email || '',
+        acc.emailPassword || '',
+        '' // backup email (nếu có)
+      ].join('|')
     })
     writeFileSync(res.filePath, lines.join('\n'), 'utf-8')
     return res.filePath
