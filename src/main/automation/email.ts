@@ -6,6 +6,28 @@ import { ImapFlow } from 'imapflow'
 import { sleep } from '../utils'
 import type { Account } from '../types'
 
+// ---- Semaphore: giới hạn kết nối IMAP đồng thời ----
+// outlook.office365.com / imap.gmail.com sẽ block nếu quá nhiều kết nối cùng lúc
+let _imapActive = 0
+const IMAP_MAX_CONCURRENT = 2 // tối đa 2 kết nối IMAP cùng lúc
+const IMAP_QUEUE: Array<() => void> = []
+
+async function acquireImap(): Promise<void> {
+  if (_imapActive < IMAP_MAX_CONCURRENT) {
+    _imapActive++
+    return
+  }
+  return new Promise((resolve) => {
+    IMAP_QUEUE.push(() => { _imapActive++; resolve() })
+  })
+}
+
+function releaseImap(): void {
+  _imapActive--
+  const next = IMAP_QUEUE.shift()
+  if (next) next()
+}
+
 // Bản đồ máy chủ IMAP cho các nhà cung cấp phổ biến; còn lại mặc định imap.<domain>
 const IMAP_HOSTS: Record<string, string> = {
   'gmail.com': 'imap.gmail.com',
@@ -57,21 +79,54 @@ export async function readVerificationCode(
     return { code: null, error: 'Acc thiếu email hoặc mật khẩu email — bổ sung ở phần "Thông tin đăng nhập" để tự đọc mã' }
   }
   const host = imapHostFor(account.email)
-  const client = new ImapFlow({
-    host,
-    port: 993,
-    secure: true,
-    auth: { user: account.email, pass: account.emailPassword },
-    logger: false
-  })
-  try {
-    await client.connect()
-  } catch (err) {
-    return {
-      code: null,
-      error: `Không kết nối được email (${host}): ${(err instanceof Error ? err.message : String(err)).slice(0, 140)} — kiểm tra mật khẩu email (Gmail/Outlook/Yahoo thường cần mật khẩu ứng dụng)`
+  // Thử kết nối IMAP với retry (tối đa 3 lần) — ECONNRESET khi server block
+  const MAX_RETRIES = 3
+  let lastErr: unknown = null
+  for (let attempt = 1; attempt <= MAX_RETRIES; attempt++) {
+    const client = new ImapFlow({
+      host,
+      port: 993,
+      secure: true,
+      auth: { user: account.email, pass: account.emailPassword },
+      logger: false,
+      connectionTimeout: 15000 // 15s timeout kết nối
+    })
+    // Chờ slot IMAP trống (tối đa 2 kết nối cùng lúc)
+    await acquireImap()
+    try {
+      await client.connect()
+    } catch (err) {
+      lastErr = err
+      releaseImap()
+      // ECONNRESET / timeout → thử lại sau delay
+      if (attempt < MAX_RETRIES) {
+        const delay = attempt * 3000 // 3s, 6s, 9s
+        await sleep(delay)
+        continue
+      }
+      break
+    }
+    // Kết nối thành công — xử lý mailbox
+    try {
+      return await processImapMailbox(client, account, timeoutMs, host)
+    } catch (err) {
+      lastErr = err
+      releaseImap()
     }
   }
+  // Tất cả retry đều thất bại
+  return {
+    code: null,
+    error: `Không kết nối được email (${host}) sau ${MAX_RETRIES} lần: ${(lastErr instanceof Error ? lastErr.message : String(lastErr)).slice(0, 140)} — kiểm tra mật khẩu email (Gmail/Outlook/Yahoo thường cần mật khẩu ứng dụng)`
+  }
+}
+
+async function processImapMailbox(
+  client: ImapFlow,
+  account: Pick<Account, 'email' | 'emailPassword'>,
+  timeoutMs: number,
+  host: string
+): Promise<EmailCodeResult> {
 
   let lock: { release: () => unknown } | null = null
   try {
@@ -117,5 +172,6 @@ export async function readVerificationCode(
   } finally {
     await lock.release()
     await client.logout().catch(() => undefined)
+    releaseImap()
   }
 }

@@ -10,6 +10,7 @@ import {
   closeAllOpenContexts,
   closeBrowserIfHeadlessChanged,
   getOpenContextAccountIds,
+  isStopRequested,
   onOpenContextsChange,
   requestStopAll,
   resetStopAll
@@ -356,15 +357,43 @@ export function registerIpc(): void {
     return created.length
   })
 
-  ipcMain.handle('accounts:export', async (): Promise<string | null> => {
+  ipcMain.handle('accounts:export', async (_e, ids?: string[]): Promise<string | null> => {
     const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
     if (!win) return null
+    // Lọc acc theo IDs (nếu có), nếu không thì lấy tất cả
+    const allAccounts = store.listAccounts()
+    const accounts = (ids && ids.length) ? allAccounts.filter((a) => ids.includes(a.id)) : allAccounts
+    if (accounts.length === 0) return null
     const res = await dialog.showSaveDialog(win, {
-      defaultPath: `bincare-export-${Date.now()}.json`,
-      filters: [{ name: 'JSON', extensions: ['json'] }]
+      defaultPath: `bincare-accounts-${Date.now()}.txt`,
+      filters: [{ name: 'Text', extensions: ['txt'] }]
     })
     if (res.canceled || !res.filePath) return null
-    writeFileSync(res.filePath, JSON.stringify(store.listAccounts(), null, 2), 'utf-8')
+    // Xuất thông tin chi tiết từng acc ra TXT
+    const lines: string[] = []
+    lines.push('=== BINCARE ACCOUNT EXPORT ===')
+    lines.push(`Ngày xuất: ${new Date().toLocaleString('vi-VN')}`)
+    lines.push(`Số tài khoản: ${accounts.length}`)
+    lines.push('')
+    accounts.forEach((acc, idx) => {
+      lines.push(`--- Account ${idx + 1} ---`)
+      lines.push(`Tên: ${acc.name || '(chưa có)'}`)
+      lines.push(`UID: ${acc.uid || '(chưa có)'}`)
+      lines.push(`Email: ${acc.email || '(chưa có)'}`)
+      lines.push(`Mật khẩu FB: ${acc.fbPassword || '(chưa có)'}`)
+      lines.push(`Mật khẩu email: ${acc.emailPassword || '(chưa có)'}`)
+      lines.push(`Trạng thái: ${acc.status || 'unknown'}`)
+      lines.push(`Checkpoint: ${acc.checkpointType || 'Không'}`)
+      lines.push(`2FA: ${acc.twoFaSecret || '(chưa có)'}`)
+      lines.push(`Thư mục: ${acc.folderId || '(chưa xếp)'}`)
+      lines.push(`Proxy: ${acc.proxyId || '(không dùng)'}`)
+      lines.push(`Cookie: ${acc.cookies.length > 0 ? `${acc.cookies.length} cookie` : '(chưa có)'}`)
+      lines.push(`Ghi chú: ${acc.notes || '(không có)'}`)
+      lines.push(`Lần check cuối: ${acc.lastCheck ? new Date(acc.lastCheck).toLocaleString('vi-VN') : '(chưa check)'}`)
+      if (acc.error) lines.push(`Lỗi: ${acc.error}`)
+      lines.push('')
+    })
+    writeFileSync(res.filePath, lines.join('\n'), 'utf-8')
     return res.filePath
   })
 
@@ -438,21 +467,29 @@ export function registerIpc(): void {
     let done = 0
     let ok = 0
     const total = accounts.length
-    await Promise.all(
-      accounts.map(async (acc) => {
-        const proxy = acc.proxyId ? store.getProxy(acc.proxyId) ?? null : null
-        const result = await resolveCheckpoint(acc, proxy)
-        // Lưu loại checkpoint phát hiện được cho acc chưa giải xong (giống handler 1 acc)
-        persistCheckpointResult(acc.id, result)
-        done += 1
-        if (result.ok) ok += 1
-        broadcast('checkpoint-progress', {
-          done,
-          total,
-          current: { id: acc.id, name: acc.name, ok: result.ok, message: result.message }
-        })
+    // Chạy HOÀN TOÀN tuần tự — 1 acc/lần
+    // IMAP server (outlook.office365.com) reset kết nối nếu có >1 connection cùng lúc
+    // Mỗi checkpoint cần: 1 Chromium context + 1 IMAP connection + xử lý video selfie
+    for (let i = 0; i < accounts.length; i++) {
+      if (isStopRequested()) break
+      const acc = accounts[i]
+      // Delay ngẫu nhiên 3-8s trước khi bắt đầu mỗi acc — tránh patterns detection
+      if (i > 0) {
+        const jitter = 3000 + Math.random() * 5000
+        store.addLog('info', `[checkpoint] Chờ ${Math.round(jitter / 1000)}s trước acc tiếp theo (${done + 1}/${total})`)
+        await new Promise((r) => setTimeout(r, jitter))
+      }
+      const proxy = acc.proxyId ? store.getProxy(acc.proxyId) ?? null : null
+      const result = await resolveCheckpoint(acc, proxy)
+      persistCheckpointResult(acc.id, result)
+      done += 1
+      if (result.ok) ok += 1
+      broadcast('checkpoint-progress', {
+        done,
+        total,
+        current: { id: acc.id, name: acc.name, ok: result.ok, message: result.message }
       })
-    )
+    }
     broadcast('checkpoint-progress', { done: total, total, current: null })
     return { done, total, ok }
   })

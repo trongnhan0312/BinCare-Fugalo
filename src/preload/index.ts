@@ -41,7 +41,7 @@ const api = {
     loginMany: (ids: string[]): Promise<LoginManyResult> => ipcRenderer.invoke('accounts:loginMany', ids),
     resolveCheckpointMany: (ids: string[]): Promise<RunManyResult> => ipcRenderer.invoke('accounts:resolveCheckpointMany', ids),
     importFile: (): Promise<number> => ipcRenderer.invoke('accounts:import'),
-    exportFile: (): Promise<string | null> => ipcRenderer.invoke('accounts:export'),
+    exportFile: (ids?: string[]): Promise<string | null> => ipcRenderer.invoke('accounts:export', ids),
     runLongSession: (id: string, opts?: { weights?: Record<string, number>; delayMultiplier?: number }): Promise<LongSessionResult> =>
       ipcRenderer.invoke('accounts:runLongSession', id, opts)
   },

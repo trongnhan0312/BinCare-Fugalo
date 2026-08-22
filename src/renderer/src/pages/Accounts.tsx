@@ -708,8 +708,11 @@ export function Accounts(): JSX.Element {
 
   const doExport = async (): Promise<void> => {
     try {
-      const path = await window.api.accounts.exportFile()
-      if (path) notify('success', `Đã xuất ra ${path}`)
+      // Xuất file selected accounts (nếu không chọn gì thì xuất tất cả)
+      const ids = selected.size > 0 ? [...selected] : undefined
+      const count = ids ? ids.length : accounts.length
+      const path = await window.api.accounts.exportFile(ids)
+      if (path) notify('success', `Đã xuất ${count} tài khoản ra ${path}`)
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Xuất file thất bại')
     }

@@ -25,6 +25,59 @@ const MANUAL_956_TIMEOUT_MS = 600_000 // chờ mở khóa 956 thủ công tối 
 const EMAIL_READ_TIMEOUT_MS = 150_000 // chờ tối đa 2.5 phút để Facebook gửi mã về email
 const MAX_CODE_ATTEMPTS = 3 // tránh nhập sai mã nhiều lần (dễ khiến acc bị khóa sâu hơn)
 
+// ---- Step tracking: theo dõi từng bước trong flow checkpoint ----
+type CheckpointStep =
+  | 'opening_browser'
+  | 'loading_facebook'
+  | 'detecting_type'
+  | 'login_password'
+  | 'email_2fa'
+  | 'email_code_input'
+  | 'email_code_verify'
+  | 'video_method_select'
+  | 'video_start'
+  | 'video_recording'
+  | 'video_upload'
+  | 'video_confirm'
+  | 'captcha_solve'
+  | 'continue_click'
+  | '956_password'
+  | '956_email'
+  | '956_hacked'
+  | 'waiting_manual'
+  | 'closing_browser'
+  | 'completed'
+  | 'failed'
+
+const STEP_LABELS: Record<CheckpointStep, string> = {
+  opening_browser: 'Đang mở trình duyệt',
+  loading_facebook: 'Đang tải Facebook',
+  detecting_type: 'Đang nhận diện checkpoint',
+  login_password: 'Đang nhập mật khẩu',
+  email_2fa: 'Đang chọn xác minh email',
+  email_code_input: 'Đang đọc mã từ email',
+  email_code_verify: 'Đang nhập mã xác minh',
+  video_method_select: 'Đang chọn video selfie',
+  video_start: 'Đang bắt đầu quay video',
+  video_recording: 'Đang quay video selfie',
+  video_upload: 'Đang tải video lên',
+  video_confirm: 'Đang xác nhận video',
+  captcha_solve: 'Đang giải CAPTCHA',
+  continue_click: 'Đang bấm Tiếp tục',
+  '956_password': 'Đang nhập mật khẩu (956)',
+  '956_email': 'Đang gửi mã khôi phục (956)',
+  '956_hacked': 'Đang thử facebook.com/hacked',
+  waiting_manual: 'Đang chờ mở khóa thủ công',
+  closing_browser: 'Đang đóng trình duyệt',
+  completed: 'Hoàn thành',
+  failed: 'Thất bại'
+}
+
+function logStep(accountName: string, step: CheckpointStep, detail?: string): void {
+  const label = STEP_LABELS[step]
+  addLog('info', `[${accountName}] 📍 Bước: ${label}${detail ? ` — ${detail}` : ''}`)
+}
+
 // Các nút "tiếp tục" xuất hiện ở từng bước của luồng checkpoint
 const CONTINUE_SELECTOR = [
   'button:has-text("Continue")',
