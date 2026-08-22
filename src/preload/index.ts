@@ -14,6 +14,7 @@ import type {
   LoginManyResult,
   LoginProgressEvent,
   LoginResult,
+  LongSessionResult,
   NewProxyInput,
   ProxyInfo,
   ProxyTestResult,
@@ -30,7 +31,7 @@ const api = {
     remove: (ids: string[]): Promise<boolean> => ipcRenderer.invoke('accounts:remove', ids),
     setProxy: (ids: string[], proxyId: string | null): Promise<boolean> => ipcRenderer.invoke('accounts:setProxy', ids, proxyId),
     // Gán proxy hàng loạt: dán danh sách proxy → lưu + phân đều (1 proxy/acc, dùng lại vòng tròn)
-    assignProxiesMany: (payload: { text: string; accountIds: string[] }): Promise<{ saved: number; assigned: number; proxyIds: string[] }> =>
+    assignProxiesMany: (payload: { text: string; accountIds: string[]; mode?: 'sequential' | 'shared' | 'roundrobin'; accountsPerProxy?: number }): Promise<{ saved: number; assigned: number; proxyIds: string[] }> =>
       ipcRenderer.invoke('accounts:assignProxiesMany', payload),
     setFolder: (ids: string[], folderId: string | null): Promise<boolean> => ipcRenderer.invoke('accounts:setFolder', ids, folderId),
     check: (ids: string[]): Promise<{ done: number; total: number }> => ipcRenderer.invoke('accounts:check', ids),
@@ -40,7 +41,9 @@ const api = {
     loginMany: (ids: string[]): Promise<LoginManyResult> => ipcRenderer.invoke('accounts:loginMany', ids),
     resolveCheckpointMany: (ids: string[]): Promise<RunManyResult> => ipcRenderer.invoke('accounts:resolveCheckpointMany', ids),
     importFile: (): Promise<number> => ipcRenderer.invoke('accounts:import'),
-    exportFile: (): Promise<string | null> => ipcRenderer.invoke('accounts:export')
+    exportFile: (): Promise<string | null> => ipcRenderer.invoke('accounts:export'),
+    runLongSession: (id: string, opts?: { weights?: Record<string, number>; delayMultiplier?: number }): Promise<LongSessionResult> =>
+      ipcRenderer.invoke('accounts:runLongSession', id, opts)
   },
   browser: {
     openContexts: (): Promise<string[]> => ipcRenderer.invoke('browser:openContexts'),

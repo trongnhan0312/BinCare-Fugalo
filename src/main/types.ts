@@ -127,6 +127,12 @@ export interface Settings {
   warmIntervalMin: number // giờ (khoảng nghỉ mặc định giữa các phiên nuôi)
   warmIntervalMax: number
   commentPool: string[]
+  // Danh sách từ khóa tìm bạn (VD: "Hà Nội", "25 tuổi", "đại học")
+  friendKeywords: string[]
+  // Lời nhắn khi gửi kết bạn (mỗi dòng 1 lời, chọn ngẫu nhiên)
+  friendMessages: string[]
+  // Danh sách link trang Facebook cần like (VD: "https://www.facebook.com/cocacola")
+  pageLinks: string[]
   // Nguồn mã 2FA khi đăng nhập: sinh TOTP trên máy, lấy từ 2fa.live hoặc dịch vụ API riêng
   twoFaMode: TwoFaMode
   // URL mẫu dịch vụ 2FA ngoài — hỗ trợ placeholder {uid}, {key}, {secret}
@@ -143,6 +149,8 @@ export interface Settings {
   // trình duyệt thật để xác định chính xác loại 282/956 hay không (tắt để check nhanh hơn nhưng loại
   // checkpoint có thể không chính xác khi HTML thô không render được nội dung tường)
   checkpointBrowserFallback: boolean
+  // Tự xóa dữ liệu browser (cookies, cache) trước khi mỗi session mới bắt đầu
+  clearBrowserData: boolean
   // Bố cục lưới cho các cửa sổ trình duyệt đang giữ mở (sau khi đăng nhập)
   browserCols: number // số cửa sổ trên 1 hàng
   browserRows: number // số hàng tối đa
@@ -196,7 +204,11 @@ export const DEFAULT_SETTINGS: Settings = {
     'Thông tin hữu ích quá, mình học được nhiều điều.',
     'Chúc bạn một ngày tốt lành nhé!',
     'Nội dung chất lượng, ủng hộ bạn!'
-  ]
+  ],
+  friendKeywords: [] as string[],
+  friendMessages: [] as string[],
+  pageLinks: [] as string[],
+  clearBrowserData: false
 }
 
 export interface ParsedAccountInput {
@@ -296,6 +308,22 @@ export interface RunManyResult {
   done: number
   total: number
   ok: number
+}
+
+export interface LongSessionResult {
+  ok: boolean
+  message: string
+  stats: {
+    actions: number
+    likes: number
+    comments: number
+    scrolls: number
+    profileVisits: number
+    friendsAdded: number
+    friendsAccepted: number
+    errors: number
+    durationMs: number
+  }
 }
 
 export interface ActionResult {

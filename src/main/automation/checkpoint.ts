@@ -71,6 +71,18 @@ const NEW_EMAIL_INPUT_SELECTOR =
   'input[type="text"]:visible[placeholder*="email" i], ' +
   'input[type="text"]:visible[name*="email" i]'
 
+// Nút "OK" / "Got it" / "Đã hiểu" — đóng dialog hướng dẫn trước khi chụp
+const DIALOG_DISMISS_SELECTOR = [
+  'button:has-text("OK")',
+  'button:has-text("Got it")',
+  'button:has-text("Đã hiểu")',
+  'button:has-text("OK, got it")',
+  'button:has-text("Continue")',
+  'div[role="button"]:has-text("OK")',
+  'div[role="button"]:has-text("Got it")',
+  'div[role="button"]:has-text("Đã hiểu")'
+].join(', ')
+
 // Nút "gửi mã"
 const SEND_CODE_SELECTOR = [
   'button:has-text("Send code")',
@@ -118,7 +130,7 @@ const VIDEO_METHOD_SELECTOR = [
   'div[role="radio"]:has-text("video")'
 ].join(', ')
 
-// Nút bắt đầu quay video selfie
+// Nút bắt đầu quay video selfie / chụp ảnh
 const VIDEO_START_SELECTOR = [
   'button:has-text("Start recording")',
   'button:has-text("Bắt đầu quay")',
@@ -128,9 +140,15 @@ const VIDEO_START_SELECTOR = [
   'button:has-text("Bật camera")',
   'button:has-text("Record video")',
   'button:has-text("Quay video")',
+  'button:has-text("Take photo")',
+  'button:has-text("Chụp ảnh")',
+  'button:has-text("Capture")',
+  'button:has-text("Photo")',
   'div[role="button"]:has-text("Bắt đầu")',
   'div[role="button"]:has-text("Start")',
-  'div[role="button"]:has-text("Bật camera")'
+  'div[role="button"]:has-text("Bật camera")',
+  'div[role="button"]:has-text("Take photo")',
+  'div[role="button"]:has-text("Capture")'
 ].join(', ')
 
 // Nút dừng quay
@@ -146,7 +164,7 @@ const VIDEO_STOP_SELECTOR = [
   'div[role="button"]:has-text("Xong")'
 ].join(', ')
 
-// Nút gửi video sau khi quay xong (upload / dùng video / submit)
+// Nút gửi video/ảnh sau khi quay/chụp xong (upload / dùng video / submit)
 const VIDEO_NEXT_SELECTOR = [
   'button:has-text("Next")',
   'button:has-text("Submit")',
@@ -154,12 +172,18 @@ const VIDEO_NEXT_SELECTOR = [
   'button:has-text("Upload")',
   'button:has-text("Tải lên")',
   'button:has-text("Upload video")',
+  'button:has-text("Upload photo")',
   'button:has-text("Tải video")',
   'button:has-text("Use this video")',
   'button:has-text("Dùng video này")',
   'button:has-text("Sử dụng video này")',
   'button:has-text("Hoàn tất")',
+  'button:has-text("Continue")',
+  'button:has-text("Tiếp tục")',
   'div[role="button"]:has-text("Next")',
+  'div[role="button"]:has-text("Upload")',
+  'div[role="button"]:has-text("Submit")',
+  'div[role="button"]:has-text("Continue")',
   'div[role="button"]:has-text("Submit")',
   'div[role="button"]:has-text("Gửi")',
   'div[role="button"]:has-text("Upload")',
@@ -206,10 +230,33 @@ export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | nu
     // Cửa sổ đang được giữ mở để chờ mở khóa 956 thủ công — không đóng trong finally
     let keepOpen = false
     try {
-      ctx = await openContext(account, proxy)
+      // Luôn dùng Chromium bundled (camera ảo) cho checkpoint — Chrome/Edge không hỗ trợ
+      // flag --use-fake-device-for-media-stream nên video selfie không hoạt động trên Chrome/Edge.
+      // Chromium bundled được tải tự động nếu chưa có (ensureBundledBrowser).
+      ctx = await openContext(account, proxy, { checkpoint: true })
+      addLog('info', `[${account.name}] [checkpoint] Context đã mở trên Chromium`)
       const page = await ctx.newPage()
       page.setDefaultTimeout(30000)
+      // Auto-accept mọi browser dialog (xin phép camera/mic, confirm, alert...) — tránh dialog
+      // chặn video stream导致 countdown bị restart
+      page.on('dialog', (dialog) => {
+        addLog('info', `[${account.name}] [checkpoint] Auto-accept dialog: type=${dialog.type()} msg=${dialog.message().slice(0, 100)}`)
+        dialog.accept().catch(() => undefined)
+      })
+      // Theo dõi popup mới mở — auto-close popup (Facebook hay mở popup hướng dẫn khi quay video)
+      ctx.on('page', (popup) => {
+        addLog('info', `[${account.name}] [checkpoint] Popup mới mở: ${popup.url().slice(0, 100)}`)
+        // Đợi 1s rồi đóng popup — cho Facebook JS chạy xong rồi mới đóng
+        setTimeout(() => {
+          popup.close().catch(() => undefined)
+        }, 1500)
+      })
+      // Theo dõi sự kiện crash/close để debug
+      page.on('close', () => addLog('warn', `[${account.name}] [checkpoint] PAGE CLOSED`))
+      page.on('crash', () => addLog('error', `[${account.name}] [checkpoint] PAGE CRASHED`))
+      ctx.on('close', () => addLog('warn', `[${account.name}] [checkpoint] CONTEXT CLOSED`))
       await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => undefined)
+      addLog('info', `[${account.name}] [checkpoint] Đã tải Facebook, URL: ${page.url()}`)
       await sleep(randInt(3000, 5000))
 
       const deadline = Date.now() + CHECKPOINT_TIMEOUT_MS
@@ -224,8 +271,18 @@ export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | nu
       let first956SeenAt = 0
       // Đã đổ log chẩn đoán DOM tường 956 chưa (chỉ 1 lần mỗi luồng — để tinh chỉnh bộ chọn nút)
       let diagnosed956 = false
+      // Đã dump DOM trang checkpoint 282 chưa
+      let diagnosed282 = false
       // Máy trạng thái cho luồng quay video selfie (camera ảo) ở bước xác minh danh tính
       let selfiePhase: 'idle' | 'recording' | 'submitting' = 'idle'
+      // Theo dõi reload trang trong quá trình video selfie — nếu URL thay đổi giữa chừng thì đặt lại
+      // selfiePhase để vòng lặp bắt đầu lại từ đầu
+      let lastUrl = ''
+      // Thời điểm bấm nút Start gần nhất — dùng để chống bấm lại quá nhanh (gây reload giữa countdown)
+      let lastStartClickAt = 0
+      // Đã chọn phương thức video selfie chưa (tránh chọn đi chọn lại mỗi vòng lặp)
+      let videoMethodSelected = false
+      let lastVideoMethodClickAt = 0
       // Loại checkpoint đã log — chỉ ghi 1 lần mỗi khi loại thay đổi để log không lặp
       let loggedType: CheckpointType | null = null
 
@@ -235,10 +292,27 @@ export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | nu
           addLog('warn', `[${account.name}] Đã ngừng giải checkpoint theo yêu cầu`)
           return { ok: false, message: 'Đã ngừng giải checkpoint theo yêu cầu' }
         }
+        // Kiểm tra page còn sống không trước khi thao tác
+        if (page.isClosed()) {
+          addLog('warn', `[${account.name}] [checkpoint] Page đã bị đóng — thoát`)
+          break
+        }
         const state = await detectState(page)
         const url = page.url().toLowerCase()
         const bodyText = (await page.locator('body').innerText().catch(() => '')).slice(0, 6000)
-        const codeInput = await findTwoFaInput(page)
+
+        // Phát hiện reload trang trong quá trình video selfie: CHỈ dùng URL thay đổi làm tín hiệu
+        // reload thực sự. Body length thay đổi quá nhạy — countdown overlay / giao diện thay đổi
+        // giữa các bước cũng bị nhầm là reload → gây bấm Start nhiều lần → lỗi.
+        if (selfiePhase !== 'idle') {
+          const currentUrl = page.url()
+          if (lastUrl && lastUrl !== currentUrl) {
+            addLog('warn', `[${account.name}] Phát hiện reload trang khi đang quay video selfie (URL: ${lastUrl} → ${currentUrl}) — đặt lại quy trình`)
+            selfiePhase = 'idle'
+          }
+          lastUrl = currentUrl
+        }
+        const codeInput = await findTwoFaInput(page).catch((err) => { addLog('warn', `[${account.name}] [checkpoint] findTwoFaInput error: ${err instanceof Error ? err.message : String(err)}`); return null })
         // Nhận diện loại checkpoint từ nội dung trang (282: xác minh danh tính / 956: nghi bị hack).
         // Trang có ô nhập mã vẫn được xử lý chung ở nhánh bên dưới (đọc mã email — phục vụ 282)
         const cpType = detectCheckpointType(bodyText)
@@ -260,7 +334,13 @@ export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | nu
             if ((await pwInput.count().catch(() => 0)) > 0) {
               triedPassword956 = true
               addLog('info', `[${account.name}] Checkpoint 956 — đang thử mở khóa bằng mật khẩu đã lưu...`)
-              await pwInput.fill(account.fbPassword).catch(() => undefined)
+              // Human-like typing cho mật khẩu
+              await pwInput.click({ timeout: 3000 }).catch(() => undefined)
+              await sleep(randInt(150, 400))
+              for (const ch of account.fbPassword) {
+                await page.keyboard.type(ch).catch(() => undefined)
+                await sleep(randInt(30, 120))
+              }
               await sleep(randInt(600, 1200))
               await robustSubmit(page, page.locator(SUBMIT_SELECTOR).first())
               await sleep(randInt(5000, 8000))
@@ -375,50 +455,230 @@ export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | nu
 
         // Bước "Xác Minh Danh Tính" (checkpoint 282): dự phòng bằng video selfie (camera ảo)
         if (IDENTITY_RE.test(bodyText)) {
+          // Chẩn đoán (1 lần): dump tất cả buttons/links/radios trên trang để debug
+          if (!diagnosed282) {
+            diagnosed282 = true
+            const allButtons = await page.locator('div[role="button"], button').evaluateAll((els) =>
+              els.slice(0, 30).map((el) => ({
+                tag: el.tagName,
+                text: (el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 100),
+                role: el.getAttribute('role'),
+                ariaLabel: el.getAttribute('aria-label') || ''
+              })).filter(e => e.text)
+            ).catch(() => [])
+            const allRadios = await page.locator('div[role="radio"], input[type="radio"], label').evaluateAll((els) =>
+              els.slice(0, 15).map((el) => ({
+                tag: el.tagName,
+                text: (el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 100),
+                role: el.getAttribute('role') || ''
+              })).filter(e => e.text)
+            ).catch(() => [])
+            const allLinks = await page.locator('a:visible').evaluateAll((els) =>
+              els.slice(0, 15).map((el) => ({
+                text: (el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 80),
+                href: el.getAttribute('href') || ''
+              })).filter(e => e.text)
+            ).catch(() => [])
+            addLog('warn', `[${account.name}] [checkpoint 282 dump] buttons=${JSON.stringify(allButtons)} radios=${JSON.stringify(allRadios)} links=${JSON.stringify(allLinks)}`)
+          }
           // Facebook hỏi cách xác nhận → chọn video selfie (chỉ khi không có email để xác minh —
           // tránh bấm nhầm trong lúc trang chuyển sau khi đã chọn email)
-          if (!hasEmailCreds && (await clickButton(page, VIDEO_METHOD_SELECTOR))) {
-            addLog('info', `[${account.name}] Đã chọn phương thức video selfie`)
+          if (!hasEmailCreds && !videoMethodSelected) {
+            const sinceLastMethod = Date.now() - lastVideoMethodClickAt
+            // Cooldown 8s — nếu vừa bấm rồi thì bỏ qua
+            if (sinceLastMethod >= 8000 || lastVideoMethodClickAt === 0) {
+              // Thử click bằng page.click (chuột thực) trước — el.click() đôi khi không trigger React event
+              const methodLoc = page.locator(VIDEO_METHOD_SELECTOR).first()
+              if ((await methodLoc.count().catch(() => 0)) > 0 && (await methodLoc.isVisible().catch(() => false))) {
+                addLog('info', `[${account.name}] Đang chọn video selfie (page.click)...`)
+                await methodLoc.click({ timeout: 5000 }).catch(async () => {
+                  // Fallback: dùng el.click() nếu page.click không được
+                  addLog('info', `[${account.name}] page.click thất bại — thử el.click()`)
+                  await methodLoc.evaluate((el) => (el as { click: () => void }).click()).catch(() => undefined)
+                })
+                lastVideoMethodClickAt = Date.now()
+                videoMethodSelected = true
+                addLog('info', `[${account.name}] Đã chọn phương thức video selfie — chờ trang chuyển...`)
+                await sleep(5000) // Đợi Facebook xử lý và chuyển trang
+                continue
+              }
+            } else {
+              // Vừa bấm rồi nhưng trang chưa chuyển — thử bấm Continue
+              addLog('info', `[${account.name}] Đã chọn video selfie ${Math.round(sinceLastMethod / 1000)}s trước — thử bấm Continue...`)
+            }
+          }
+          // Sau khi chọn video selfie, thử bấm Continue để sang bước tiếp
+          if (videoMethodSelected || lastVideoMethodClickAt > 0) {
+            if (await clickButton(page, CONTINUE_SELECTOR)) {
+              addLog('info', `[${account.name}] Đã bấm Tiếp tục (sau khi chọn video selfie)`)
+              videoMethodSelected = true
+              await sleep(3000)
+              continue
+            }
+          }
+          // --- Debug: quét tất cả nút trên trang để biết chính xác Facebook đang hiện gì ---
+          const selfieButtons = await page.locator('div[role="button"], button, a[role="button"]').evaluateAll((els) =>
+            els.filter((el) => {
+              const r = (el as unknown as { getBoundingClientRect: () => { width: number; height: number } }).getBoundingClientRect()
+              return r.width > 0 && r.height > 0
+            }).slice(0, 20).map((el) => ({
+              text: (el.textContent ?? '').trim().replace(/\s+/g, ' ').slice(0, 80),
+              tag: el.tagName,
+              disabled: !!(el as unknown as { disabled?: boolean }).disabled,
+              visible: (el as unknown as { offsetParent: unknown }).offsetParent !== null
+            }))
+          ).catch(() => [])
+          addLog('info', `[${account.name}] [selfie] phase=${selfiePhase} buttons=${JSON.stringify(selfieButtons)}`)
+          addLog('info', `[${account.name}] [selfie] body(500)=${bodyText.replace(/\s+/g, ' ').slice(0, 500)}`)
+
+          // Bước 0: Đóng dialog hướng dẫn ("OK" / "Got it" / "Đã hiểu") nếu có
+          if (selfiePhase === 'idle' && (await clickButton(page, DIALOG_DISMISS_SELECTOR))) {
+            addLog('info', `[${account.name}] Đã đóng dialog hướng dẫn`)
+            await sleep(randInt(1000, 2000))
             continue
           }
           if (selfiePhase === 'idle') {
+            // Chống bấm Start lại quá nhanh — nếu vừa bấm <15s trước thì bỏ qua
+            const sinceLastStart = Date.now() - lastStartClickAt
+            if (sinceLastStart < 15000 && lastStartClickAt > 0) {
+              addLog('info', `[${account.name}] Vừa bấm Start ${Math.round(sinceLastStart / 1000)}s trước — chờ thêm...`)
+              await sleep(3000)
+              continue
+            }
             if (await clickButton(page, VIDEO_START_SELECTOR)) {
-              addLog('info', `[${account.name}] Đang quay video selfie (camera ảo, không cần bạn quay)...`)
+              addLog('info', `[${account.name}] Đã bấm bắt đầu (quay/chụp video selfie)...`)
               selfiePhase = 'recording'
-              // Chờ countdown 3-2-1 + thời gian quay (~3 giây) rồi mới dừng
-              await sleep(7000)
+              lastStartClickAt = Date.now()
+              // Chờ camera ảo khởi động + countdown 3-2-1 + thời gian quay/chụp
+              // CHIA NHỎ thành các khoảng 2s — trong mỗi khoảng kiểm tra và đóng popup
+              // nếu có (Facebook hay hiện popup hướng dẫn / xin phép giữa countdown → gây restart)
+              // Total ~22s (clickButton đã sleep ~1.5s + 10×2s)
+              const POPUP_DISMISS_ONLY = [
+                'div[role="dialog"] button:has-text("OK")',
+                'div[role="dialog"] button:has-text("Got it")',
+                'div[role="dialog"] button:has-text("Đã hiểu")',
+                'div[role="dialog"] button:has-text("Close")',
+                'div[role="dialog"] button:has-text("Đóng")',
+                'div[role="dialog"] div[role="button"]:has-text("OK")',
+                'div[role="dialog"] div[role="button"]:has-text("Got it")',
+                'div[role="dialog"] div[role="button"]:has-text("Đã hiểu")',
+                'div[role="dialog"] div[role="button"]:has-text("Close")',
+                'div[role="dialog"] div[role="button"]:has-text("Đóng")'
+              ].join(', ')
+              for (let i = 0; i < 16; i++) {
+                await sleep(2000)
+                // Kiểm tra page còn sống
+                if (page.isClosed()) break
+                const bodyNow = (await page.locator('body').innerText().catch(() => '')).slice(0, 3000)
+                // ★ Nếu video selfie đã hoàn thành → bấm Upload ngay, KHÔNG chờ hết loop
+                if (/video selfie complete|selfie.*complete|video tự quay.*hoàn thành/i.test(bodyNow)) {
+                  addLog('info', `[${account.name}] [selfie] Video selfie complete detected trong loop (iteration ${i}) — bấm Upload...`)
+                  // Chuyển phase ngay
+                  selfiePhase = 'submitting'
+                  lastStartClickAt = 0 // Reset cooldown
+                  // Bấm Upload trong dialog
+                  const uploadInDialog = page.locator('div[role="dialog"] div[role="button"]:has-text("Upload"), div[role="dialog"] button:has-text("Upload")').first()
+                  const upCount = await uploadInDialog.count().catch(() => 0)
+                  if (upCount > 0 && (await uploadInDialog.isVisible().catch(() => false))) {
+                    await uploadInDialog.click({ timeout: 5000 }).catch(async () => {
+                      await uploadInDialog.evaluate((el) => (el as { click: () => void }).click()).catch(() => undefined)
+                    })
+                    addLog('info', `[${account.name}] [selfie] Đã bấm Upload trong dialog`)
+                  } else {
+                    // Fallback: dùng clickButton
+                    await clickButton(page, VIDEO_NEXT_SELECTOR)
+                    addLog('info', `[${account.name}] [selfie] Đã bấm Upload (fallback)`)
+                  }
+                  await sleep(5000)
+                  break // Thoát loop ngay
+                }
+                // Đóng popup overlay (nếu có) — chỉ bấm nút dismiss an toàn (OK/Got it/Close),
+                // KHÔNG bấm Continue/Start để tránh restart countdown
+                const dialogLoc = page.locator(POPUP_DISMISS_ONLY).first()
+                if ((await dialogLoc.count().catch(() => 0)) > 0 && (await dialogLoc.isVisible().catch(() => false))) {
+                  addLog('info', `[${account.name}] [selfie] Popup detected — dismissing (iteration ${i})`)
+                  await dialogLoc.evaluate((el) => (el as { click: () => void }).click()).catch(() => undefined)
+                  await sleep(500)
+                }
+                // Kiểm tra thêm dialog role="dialog" có nút nào khác không
+                const anyDialogBtn = page.locator('div[role="dialog"]').first()
+                if ((await anyDialogBtn.count().catch(() => 0)) > 0) {
+                  const dialogText = await anyDialogBtn.innerText().catch(() => '')
+                  addLog('info', `[${account.name}] [selfie] Dialog đang mở: ${dialogText.replace(/\s+/g, ' ').slice(0, 200)}`)
+                }
+              }
               continue
             }
           } else if (selfiePhase === 'recording') {
+            // Kiểm tra xem trang còn ở bước video selfie không (không bị reload)
+            const stillOnVideoPage = IDENTITY_RE.test(bodyText) || page.url().toLowerCase().includes('checkpoint')
+            if (!stillOnVideoPage) {
+              addLog('warn', `[${account.name}] Đã rời khỏi trang video selfie — đặt lại quy trình`)
+              selfiePhase = 'idle'
+              continue
+            }
+            // Facebook hiện "Video selfie complete" → video đã xong, chuyển sang bước Upload
+            if (/video selfie complete|selfie.*complete|video tự quay.*hoàn thành/i.test(bodyText)) {
+              addLog('info', `[${account.name}] [selfie] Video selfie complete detected — chuyển sang submitting`)
+              selfiePhase = 'submitting'
+              await sleep(1000)
+              continue
+            }
+            // Thử bấm nút dừng quay (nếu có — video chưa tự dừng)
             if (await clickButton(page, VIDEO_STOP_SELECTOR)) {
               addLog('info', `[${account.name}] Đã dừng quay — đang xử lý video...`)
               selfiePhase = 'submitting'
               await sleep(3000)
               continue
             }
-            // Facebook tự dừng quay sau countdown — không cần bấm nút dừng, gửi luôn
+            // Video tự dừng — thử bấm Upload/Submit/Next
             if (await clickButton(page, VIDEO_NEXT_SELECTOR)) {
-              addLog('info', `[${account.name}] Video tự dừng — đã gửi, chờ xét duyệt...`)
+              addLog('info', `[${account.name}] Đã gửi video/ảnh selfie — chờ xét duyệt...`)
               selfiePhase = 'idle'
               await sleep(4000)
               continue
             }
+            // Đang chờ countdown/quay — chờ rồi quét lại
+            await sleep(2000)
           } else if (selfiePhase === 'submitting') {
-            // Thử bấm nút gửi trước — clickButton tự bỏ qua nút đang bị vô hiệu (đang tải lên)
+            // Kiểm tra xem trang còn ở bước video selfie không (không bị reload)
+            const stillOnVideoPage = IDENTITY_RE.test(bodyText) || page.url().toLowerCase().includes('checkpoint')
+            if (!stillOnVideoPage) {
+              addLog('warn', `[${account.name}] Đã rời khỏi trang video selfie khi đang gửi — đặt lại quy trình`)
+              selfiePhase = 'idle'
+              continue
+            }
+            // Nút Upload cần bấm trong dialog "Video selfie complete" — dùng page.click để chắc chắn
+            const uploadBtn = page.locator('div[role="dialog"] div[role="button"]:has-text("Upload"), div[role="dialog"] button:has-text("Upload")').first()
+            const uploadCount = await uploadBtn.count().catch(() => 0)
+            if (uploadCount > 0 && (await uploadBtn.isVisible().catch(() => false))) {
+              addLog('info', `[${account.name}] [selfie] Clicking Upload button in dialog...`)
+              await uploadBtn.click({ timeout: 5000 }).catch(async () => {
+                await uploadBtn.evaluate((el) => (el as { click: () => void }).click()).catch(() => undefined)
+              })
+              selfiePhase = 'idle'
+              await sleep(5000)
+              continue
+            }
+            // Fallback: bấm nút Upload/Submit ở bất kỳ đâu trên trang
             if (await clickButton(page, VIDEO_NEXT_SELECTOR)) {
-              addLog('info', `[${account.name}] Đã gửi video selfie — chờ Facebook xét duyệt...`)
+              addLog('info', `[${account.name}] Đã gửi video selfie (fallback) — chờ Facebook xét duyệt...`)
               selfiePhase = 'idle'
               await sleep(4000)
               continue
             }
-            // Chưa bấm được mà trang đang tải/xử lý video — chờ rồi quét lại
+            // Đang tải lên / xử lý video — chờ
             if (UPLOADING_RE.test(bodyText)) {
               await sleep(2500)
               continue
             }
+            // Chưa bấm được — chờ rồi quét lại
+            await sleep(2000)
           }
           // Chưa thấy nút quay / đang ở giữa bước — bấm Tiếp tục để vào bước kế tiếp
-          if (await clickButton(page, CONTINUE_SELECTOR)) {
+          // CHỈ bấm Continue khi selfiePhase='idle' (chưa bắt đầu quay)
+          // Trong recording/submitting mà bấm Continue sẽ gây reload trang
+          if (selfiePhase === 'idle' && (await clickButton(page, CONTINUE_SELECTOR))) {
             addLog('info', `[${account.name}] Đã bấm Tiếp tục (bước xác minh danh tính)`)
             continue
           }
@@ -432,6 +692,7 @@ export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | nu
         }
         // Không còn ở bước xác minh danh tính — đặt lại máy trạng thái quay video
         selfiePhase = 'idle'
+        videoMethodSelected = false
 
         // Bấm "gửi mã" nếu có
         if (await clickButton(page, SEND_CODE_SELECTOR)) {

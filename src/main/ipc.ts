@@ -4,7 +4,7 @@ import { BrowserWindow, dialog, ipcMain } from 'electron'
 import { readFileSync, writeFileSync } from 'node:fs'
 import * as store from './store'
 import { parseAccountLine, parseProxies, uid } from './utils'
-import { applyActionResult, checkAccount, runAction, scanAccountInfo, STATUS_MESSAGES } from './automation/actions'
+import { applyActionResult, checkAccount, runAction, runLongSession, scanAccountInfo, STATUS_MESSAGES } from './automation/actions'
 import {
   arrangeOpenContexts,
   closeAllOpenContexts,
@@ -270,7 +270,7 @@ export function registerIpc(): void {
     'accounts:assignProxiesMany',
     (
       _e,
-      payload: { text: string; accountIds: string[] }
+      payload: { text: string; accountIds: string[]; mode?: 'sequential' | 'shared' | 'roundrobin'; accountsPerProxy?: number }
     ): { saved: number; assigned: number; proxyIds: string[] } => {
       const items = parseProxies(payload.text ?? '')
       if (items.length === 0) return { saved: 0, assigned: 0, proxyIds: [] }
@@ -288,15 +288,40 @@ export function registerIpc(): void {
       }))
       store.addProxies(created)
       const ids = payload.accountIds ?? []
+      const mode = payload.mode ?? 'sequential'
+      const accountsPerProxy = Math.max(1, payload.accountsPerProxy ?? 1)
       let assigned = 0
-      // 1 acc / 1 proxy — mỗi proxy chỉ gán cho ĐÚNG 1 acc, gán tuần tự theo thứ tự acc đang chọn.
-      // Nếu số acc nhiều hơn số proxy thì các acc cuối không được gán (KHÔNG dùng chung / dùng lại vòng tròn).
-      for (let i = 0; i < ids.length; i++) {
-        const acc = store.getAccount(ids[i])
-        const proxy = i < created.length ? created[i] : undefined
-        if (acc && proxy) {
-          store.upsertAccount({ ...acc, proxyId: proxy.id })
-          assigned += 1
+
+      if (mode === 'shared') {
+        // Chế độ chung: 1 proxy cho N acc (tất cả acc dùng chung 1 proxy đầu tiên)
+        const sharedProxy = created[0]
+        for (const id of ids) {
+          const acc = store.getAccount(id)
+          if (acc && sharedProxy) {
+            store.upsertAccount({ ...acc, proxyId: sharedProxy.id })
+            assigned += 1
+          }
+        }
+      } else if (mode === 'roundrobin') {
+        // Chế độ vòng tròn: proxy hết thì quay lại proxy đầu tiên
+        // VD: 15 proxy, 20 acc → acc 1-15 dùng proxy 1-15, acc 16-20 dùng proxy 1-5
+        for (let i = 0; i < ids.length; i++) {
+          const acc = store.getAccount(ids[i])
+          const proxy = created[i % created.length]
+          if (acc && proxy) {
+            store.upsertAccount({ ...acc, proxyId: proxy.id })
+            assigned += 1
+          }
+        }
+      } else {
+        // Chế độ mặc định: sequential — 1 acc / 1 proxy, proxy hết thì dừng
+        for (let i = 0; i < ids.length; i++) {
+          const acc = store.getAccount(ids[i])
+          const proxy = i < created.length ? created[i] : undefined
+          if (acc && proxy) {
+            store.upsertAccount({ ...acc, proxyId: proxy.id })
+            assigned += 1
+          }
         }
       }
       return { saved: created.length, assigned, proxyIds: created.map((p) => p.id) }
@@ -725,6 +750,26 @@ export function registerIpc(): void {
     return { done, total, ok }
   })
 }
+
+// ---------- Long Session ----------
+
+ipcMain.handle('accounts:runLongSession', async (_e, accountId: string, opts?: { weights?: Record<string, number>; delayMultiplier?: number }) => {
+  resetStopAll() // Reset cờ dừng trước khi bắt đầu session mới
+  const account = store.getAccount(accountId)
+  if (!account) return { ok: false, message: 'Không tìm thấy tài khoản' }
+  const proxy = account.proxyId ? store.getProxy(account.proxyId) ?? null : null
+  const result = await runLongSession({
+    account,
+    proxy,
+    weights: opts?.weights,
+    delayMultiplier: opts?.delayMultiplier ?? 1.0
+  })
+  // Cập nhật trạng thái acc sau session
+  if (result.ok && result.stats.actions > 0) {
+    store.upsertAccount({ ...account, lastActive: Date.now(), error: undefined })
+  }
+  return result
+})
 
 /** Gửi toàn bộ trạng thái hiện tại xuống renderer. */
 export function pushSnapshot(): void {

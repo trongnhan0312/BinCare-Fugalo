@@ -1,4 +1,5 @@
-import { LayoutDashboard, ScrollText, Settings, Globe, Users, Workflow } from 'lucide-react'
+import { useState } from 'react'
+import { LayoutDashboard, ScrollText, Settings, Globe, Users, Play, X } from 'lucide-react'
 import { useApp } from '../store'
 import type { PageKey } from '../utils'
 
@@ -6,7 +7,7 @@ const NAV: Array<{ key: PageKey; label: string; icon: typeof Users }> = [
   { key: 'dashboard', label: 'Tổng quan', icon: LayoutDashboard },
   { key: 'accounts', label: 'Tài khoản', icon: Users },
   { key: 'proxies', label: 'Proxy', icon: Globe },
-  { key: 'automation', label: 'Tự động hóa', icon: Workflow },
+  { key: 'longsession', label: 'Long Session', icon: Play },
   { key: 'logs', label: 'Nhật ký', icon: ScrollText },
   { key: 'settings', label: 'Cài đặt', icon: Settings }
 ]
@@ -50,6 +51,20 @@ export function Sidebar({ page, onNavigate }: SidebarProps): JSX.Element {
       </nav>
 
       <div className="sidebar-footer">
+        <button
+          className="btn btn-sm"
+          style={{ width: '100%', marginBottom: 8, fontSize: 11 }}
+          onClick={() => {
+            void window.api.browser.stopAll().catch(() => undefined)
+            void window.api.browser.closeAll().then((n) => {
+              // Không có notify ở sidebar — dùng alert đơn giản
+              if (n > 0) alert(`Đã đóng ${n} cửa sổ trình duyệt`)
+            })
+          }}
+          title="Dừng tất cả + Đóng tất cả cửa sổ trình duyệt"
+        >
+          <X size={13} /> Đóng browser
+        </button>
         <div className="live-pill">
           <span className="dot-live">Hoạt động</span>
           <span className="highlight">

@@ -162,7 +162,7 @@ export function Dashboard({ onNavigate }: DashboardProps): JSX.Element {
                 </div>
               ))}
               {jobs.length > 5 && (
-                <button className="btn btn-ghost btn-sm" onClick={() => onNavigate('automation')}>
+                <button className="btn btn-ghost btn-sm" onClick={() => onNavigate('longsession')}>
                   Xem tất cả {jobs.length} kế hoạch
                 </button>
               )}

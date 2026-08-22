@@ -15,7 +15,7 @@ export const FIELD_ROLE_LABELS: Record<AccountFieldKey, string> = {
   skip: '— Bỏ qua —'
 }
 
-export type PageKey = 'dashboard' | 'accounts' | 'proxies' | 'automation' | 'logs' | 'settings'
+export type PageKey = 'dashboard' | 'accounts' | 'proxies' | 'longsession' | 'logs' | 'settings'
 
 // Màu bão hòa, tương phản cao — dễ phân biệt từ xa. 'review' = đã gửi thông tin xác minh, chờ Facebook duyệt.
 export const STATUS_META: Record<AccountStatus, { label: string; color: string }> = {

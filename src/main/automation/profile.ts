@@ -195,11 +195,25 @@ function extractProfileName(body: string): string | null {
     .filter((l) => l.length > 0)
   const JUNK =
     /^(facebook|trang chủ|thông báo|home|notifications|cài đặt|settings|đăng nhập|log in|tìm kiếm|search|bạn bè|friends|tin|reels|ảnh|photos|giới thiệu|about|xem thêm|see more|tất cả|all)$/i
-  const isName = (l: string): boolean => l.length >= 2 && l.length <= 60 && !JUNK.test(l)
-  // Cách 1: tên đứng ngay trước nút hành động hồ sơ (chỉ xuất hiện trên trang hồ sơ)
+  // Dòng KHÔNG phải tên: rác, số bạn bè, nút bấm, link điều hướng
+  // Regex riêng để dễ đọc, kết hợp bằng mã kiểm tra
+  const IS_NUMBER_ONLY = /^\d[\d.,\s]*$/ // Chỉ chứa số ("1,234" / "1.234")
+  const IS_FRIENDS_COUNT = /\d[\d.,\s]*(?:người bạn|bạn bè|friends|mutual|bạn chung)/i // Số + "bạn bè"
+  const IS_NAV_BUTTON = /\b(?:like|comment|share|chia sẻ|bình luận|lượt thích|reel|reels|stories|tin|video|ảnh|photo|album|group|nhóm|event|sự kiện|marketplace|chợ|page|trang)\b/i
+  const isName = (l: string): boolean =>
+    l.length >= 2 && l.length <= 60 &&
+    !JUNK.test(l) && !IS_NUMBER_ONLY.test(l) && !IS_FRIENDS_COUNT.test(l) && !IS_NAV_BUTTON.test(l)
+  // Cách 1: LÙI từ nút hành động hồ sơ — lấy dòng "hợp lý" đầu tiên tìm thấy,
+  // bỏ qua số bạn bè / nút / rác nằm giữa tên và nút hành động.
+  // Facebook mới đặt: [Tên] → [1,234] → [người bạn] → [nút hành động]
+  // Hoặc: [Tên] → [người bạn] → [nút hành động]
+  const ACTION_RE = /thêm vào tin|add to story|chỉnh sửa trang cá nhân|edit profile|thêm bạn bè|add friend/i
   for (let i = 1; i < lines.length; i++) {
-    if (/thêm vào tin|add to story|chỉnh sửa trang cá nhân|edit profile|thêm bạn bè|add friend/i.test(lines[i])) {
-      if (isName(lines[i - 1])) return lines[i - 1]
+    if (ACTION_RE.test(lines[i])) {
+      // Lùi từ nút hành động, lấy dòng hợp lệ đầu tiên (bỏ qua rác/số bạn bè)
+      for (let j = i - 1; j >= 0 && j >= i - 5; j--) {
+        if (isName(lines[j])) return lines[j]
+      }
     }
   }
   // Cách 2: tên là dòng đầu tiên ngay sau ô soạn trạng thái

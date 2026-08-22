@@ -4,7 +4,8 @@ import { app } from 'electron'
 import { createHmac } from 'node:crypto'
 import { mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs'
 import { join } from 'node:path'
-import type { BrowserContext, Locator, Page } from 'playwright-core'
+import type { APIRequestContext, BrowserContext, Locator, Page } from 'playwright-core'
+import { request as playwrightRequest } from 'playwright-core'
 import {
   getOpenContextAccountIds,
   isCurrentBrowserHeadless,
@@ -176,23 +177,36 @@ function findCodeInBody(body: unknown): string | null {
   return hinted ?? any
 }
 
-/** Lấy mã 2FA từ dịch vụ ngoài theo URL mẫu. Trả về mã 6 số hoặc null nếu thất bại. */
+/** Lấy mã 2FA từ dịch vụ ngoài theo URL mẫu. Dùng playwrightRequest (có proxy) thay vì fetch().
+ *  Trả về mã 6 số hoặc null nếu thất bại. */
 export async function fetchTwoFaCode(
   account: Account,
   urlTemplate: string,
   apiKey: string,
-  codePath: string
+  codePath: string,
+  proxy?: ProxyInfo | null
 ): Promise<string | null> {
   const url = urlTemplate
     .replace(/\{uid\}/g, encodeURIComponent(account.uid ?? ''))
     .replace(/\{key\}/g, encodeURIComponent(apiKey ?? ''))
     .replace(/\{secret\}/g, encodeURIComponent(account.twoFaSecret ?? ''))
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), TWOFA_LIVE_TIMEOUT_MS)
+  let reqCtx: APIRequestContext | null = null
   try {
-    const res = await fetch(url, { signal: controller.signal })
-    if (!res.ok) return null
-    const text = await res.text()
+    reqCtx = await playwrightRequest.newContext({
+      ...(proxy && proxy.host
+        ? {
+            proxy: {
+              server: `${proxy.protocol}://${proxy.host}:${proxy.port}`,
+              ...(proxy.username ? { username: proxy.username, password: proxy.password } : {})
+            }
+          }
+        : {}),
+      timeout: TWOFA_LIVE_TIMEOUT_MS,
+      maxRedirects: 5
+    })
+    const resp = await reqCtx.get(url, { timeout: TWOFA_LIVE_TIMEOUT_MS })
+    if (!resp.ok()) return null
+    const text = await resp.text()
     let body: unknown = text
     try {
       body = JSON.parse(text)
@@ -214,12 +228,12 @@ export async function fetchTwoFaCode(
   } catch {
     return null
   } finally {
-    clearTimeout(timer)
+    await reqCtx?.dispose().catch(() => undefined)
   }
 }
 
 /** Lấy mã 2FA cho acc theo cài đặt nguồn mã (TOTP trên máy / 2fa.live / URL tùy chỉnh). */
-async function getTwoFaCode(account: Account): Promise<{ code?: string; message?: string }> {
+async function getTwoFaCode(account: Account, proxy?: ProxyInfo | null): Promise<{ code?: string; message?: string }> {
   const settings = getSettings()
 
   // Các chế độ dịch vụ ngoài (2fa.live hoặc API riêng)
@@ -232,7 +246,7 @@ async function getTwoFaCode(account: Account): Promise<{ code?: string; message?
       return { message: 'Cài đặt thiếu URL dịch vụ 2FA — vào trang Cài đặt để cấu hình' }
     }
     addLog('info', `[${account.name}] Đang lấy mã 2FA từ dịch vụ ngoài...`)
-    const code = await fetchTwoFaCode(account, urlTemplate, settings.twoFaApiKey, settings.twoFaCodePath)
+    const code = await fetchTwoFaCode(account, urlTemplate, settings.twoFaApiKey, settings.twoFaCodePath, proxy)
     if (code) return { code }
     return {
       message:
@@ -256,7 +270,7 @@ async function getTwoFaCode(account: Account): Promise<{ code?: string; message?
  */
 export async function findTwoFaInput(page: Page): Promise<Locator | null> {
   const specific = page.locator(TWOFA_INPUT_SELECTOR).first()
-  if (await specific.count()) return specific
+  if (await specific.count().catch(() => 0)) return specific
   // Chỉ dò fallback khi đang ở trang xác minh 2 bước / checkpoint — tránh điền nhầm ô khác ở trang khác
   const url = page.url().toLowerCase()
   if (!url.includes('two_step') && !url.includes('checkpoint')) return null
@@ -299,10 +313,10 @@ export async function robustSubmit(page: Page, locator: Locator): Promise<void> 
 }
 
 /** Nếu trang đang hỏi mã 2FA thì lấy mã (TOTP/dịch vụ ngoài), điền và bấm submit. */
-async function trySubmitTwoFa(page: Page, account: Account): Promise<{ submitted: boolean; error: string | null }> {
+async function trySubmitTwoFa(page: Page, account: Account, proxy?: ProxyInfo | null): Promise<{ submitted: boolean; error: string | null }> {
   const codeInput = await findTwoFaInput(page)
   if (!codeInput) return { submitted: false, error: null }
-  const got = await getTwoFaCode(account)
+  const got = await getTwoFaCode(account, proxy)
   if (!got.code) return { submitted: true, error: got.message ?? 'Không lấy được mã 2FA' }
   addLog('info', `[${account.name}] Đang xác minh 2FA...`)
   await codeInput.fill(got.code)
@@ -412,16 +426,36 @@ async function fillLoginForm(
     }
 
     if (emailCount) {
-      await emailInput.fill(identifier)
-      addLog('info', `[${accountName}] Đã điền ${loginById} vào ô tài khoản`)
+      // Human-like: click vào ô trước, rồi type từng ký tự (không dùng fill() — fill() quá nhanh)
+      await emailInput.click({ timeout: 3000 }).catch(() => undefined)
+      await sleep(randInt(200, 500))
+      // Xóa nội dung cũ nếu có
+      await page.keyboard.press('Control+a').catch(() => undefined)
+      await sleep(randInt(50, 150))
+      await page.keyboard.press('Backspace').catch(() => undefined)
+      await sleep(randInt(100, 300))
+      // Type từng ký tự với tốc độ ngẫu nhiên
+      for (const ch of identifier) {
+        await page.keyboard.type(ch).catch(() => undefined)
+        await sleep(randInt(35, 140))
+      }
+      addLog('info', `[${accountName}] Đã điền ${loginById} vào ô tài khoản (human typing)`)
       didSomething = true
     }
     if (passCount) {
-      await passInput.fill(password)
-      addLog('info', `[${accountName}] Đã điền mật khẩu`)
+      // Ng.pause giữa các field — người thật thường dừng 0.3-1.5s
+      if (emailCount) await sleep(randInt(400, 1200))
+      await passInput.click({ timeout: 3000 }).catch(() => undefined)
+      await sleep(randInt(150, 400))
+      // Type mật khẩu từng ký tự — nhanh hơn email vì gõ quen
+      for (const ch of password) {
+        await page.keyboard.type(ch).catch(() => undefined)
+        await sleep(randInt(25, 110))
+      }
+      addLog('info', `[${accountName}] Đã điền mật khẩu (human typing)`)
       didSomething = true
     }
-    if (emailCount || passCount) await sleep(randInt(600, 1400))
+    if (emailCount || passCount) await sleep(randInt(600, 1800))
 
     // Bấm nút đăng nhập: chờ nút hết disabled (Facebook thường disable tới khi điền đủ) rồi mới bấm.
     // Nếu không tìm thấy nút thì nhấn Enter để submit form.
@@ -607,7 +641,7 @@ async function doLoginSteps(
       await sleep(2000)
       continue
     }
-    const res = await trySubmitTwoFa(page, account)
+    const res = await trySubmitTwoFa(page, account, proxy)
     if (!res.submitted) break
     twoFaSubmitted = true
     twoFaAttempts++
@@ -676,7 +710,7 @@ async function doLoginSteps(
         // Check đã qua và ô mã 2FA hiện ra → tự điền mã TOTP (chỉ 1 lần) để bạn khỏi gõ tay
         if (!autoFilled && (await findTwoFaInput(page))) {
           autoFilled = true
-          const res = await trySubmitTwoFa(page, account)
+          const res = await trySubmitTwoFa(page, account, proxy)
           if (res.submitted && !res.error) twoFaSubmitted = true
         } else if (!approvalBypassed && (await bypassApprovalPage(page))) {
           approvalBypassed = true

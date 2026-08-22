@@ -4,7 +4,7 @@ import { Toasts } from './components/Toasts'
 import { Dashboard } from './pages/Dashboard'
 import { Accounts } from './pages/Accounts'
 import { Proxies } from './pages/Proxies'
-import { Automation } from './pages/Automation'
+import { LongSessionPage } from './pages/LongSession'
 import { Logs } from './pages/Logs'
 import { SettingsPage } from './pages/Settings'
 import { useApp } from './store'
@@ -33,7 +33,7 @@ export default function App(): JSX.Element {
             {page === 'dashboard' && <Dashboard onNavigate={setPage} />}
             {page === 'accounts' && <Accounts />}
             {page === 'proxies' && <Proxies />}
-            {page === 'automation' && <Automation />}
+            {page === 'longsession' && <LongSessionPage />}
             {page === 'logs' && <Logs />}
             {page === 'settings' && <SettingsPage />}
           </>

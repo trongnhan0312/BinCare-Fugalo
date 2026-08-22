@@ -3,7 +3,7 @@
 import type { APIRequestContext, BrowserContext, Page } from 'playwright-core'
 import { request as playwrightRequest } from 'playwright-core'
 import { randInt, sleep } from '../utils'
-import { openContext, withSlot } from './browser'
+import { isStopRequested, openContext, withSlot } from './browser'
 import { cookiesToItems, syncAccountInfo } from './profile'
 import { addLog, getAccount, getProxy, getSettings, upsertAccount } from '../store'
 import { type Account, type AccountStatus, type ActionResult, type ActionType, type CheckpointType, type ProxyInfo, type ScanResult } from '../types'
@@ -23,6 +23,7 @@ const CHECKPOINT_PATTERNS = [
   'confirm your identity',
   'xác nhận danh tính',
   'xác minh danh tính',
+  'identity verification',
   'unusual activity',
   'hoạt động bất thường',
   'review your account',
@@ -30,16 +31,67 @@ const CHECKPOINT_PATTERNS = [
   'we noticed',
   'chúng tôi nhận thấy',
   'protect your account',
-  'bảo vệ tài khoản'
+  'bảo vệ tài khoản',
+  // Checkpoint 282
+  'video selfie',
+  'video tự quay',
+  'upload',
+  'tải lên',
+  'giấy tờ tùy thân',
+  'identity confirmation',
+  // Checkpoint 956
+  'locked your account',
+  'đã khóa tài khoản',
+  'log in from a',
+  'log in from another',
+  'device you',
+  'thiết bị',
+  'we locked your account',
+  'your account has been locked',
+  'tài khoản của bạn đã bị khóa',
+  'locked out',
+  'been hacked',
+  'bị hack',
+  'secure your account',
+  'bảo mật tài khoản',
+  // General checkpoint indicators
+  'temporarily locked',
+  'tạm thời bị khóa',
+  'account confirmation',
+  'xác nhận tài khoản',
+  'please confirm',
+  'vui lòng xác nhận'
 ]
 
 const BANNED_PATTERNS = [
+  // Disabled (English)
   'your account has been disabled',
-  'tài khoản của bạn đã bị vô hiệu hóa',
   'account disabled',
+  'account has been permanently disabled',
+  'your account has been suspended',
+  'account suspended',
   "you can't use facebook",
+  'your account isn\'t eligible',
+  'we found activity that doesn\'t follow',
+  'your account was deactivated',
+  'this account has been disabled',
+  'account requires verification',
+  // Disabled (Vietnamese)
+  'tài khoản của bạn đã bị vô hiệu hóa',
+  'tài khoản đã bị vô hiệu hóa',
   'bạn không thể sử dụng facebook',
-  'deactivated'
+  'tài khoản đã bị tạm ngưng',
+  'tài khoản không đủ điều kiện',
+  // Suspended / Locked vĩnh viễn
+  'permanently banned',
+  'bị cấm vĩnh viễn',
+  'permanently suspended',
+  'your account is no longer available',
+  'tài khoản không còn khả dụng',
+  // Deactivated
+  'deactivated',
+  'this account is deactivated',
+  'tài khoản đã bị deactivated'
 ]
 
 const DEAD_PATTERNS = [
@@ -57,7 +109,7 @@ const DEAD_PATTERNS = [
 
 // Tài khoản đã bị vô hiệu hóa vĩnh viễn
 const UID_BANNED_RE =
-  /account has been disabled|account disabled|your account has been disabled|tài khoản.*(đã|bị) vô hiệu hóa|you can'?t use facebook|bạn không thể sử dụng facebook|deactivated/i
+  /account has been disabled|account disabled|your account has been (disabled|suspended|permanently)|account (has been )?permanently|tài khoản.*(đã|bị) (vô hiệu hóa|tạm ngưng|khóa vĩnh viễn)|you can'?t use facebook|bạn không thể sử dụng facebook|deactivated|your account isn'?t eligible|we found activity that doesn'?t follow|this account (has been|is) (disabled|deactivated)|account requires verification|permanently banned|bị cấm vĩnh viễn|tài khoản không còn khả dụng/i
 
 // Bị khóa tạm thời / checkpoint — hồ sơ vẫn tồn tại nhưng không xem được.
 // Chỉ giữ cụm từ đặc trưng của Facebook (tránh nhầm với nội dung bài viết trên profile sống)
@@ -76,7 +128,7 @@ const UID_CHECK_UA =
 // khoản. Dùng để tránh nhận nhầm tường checkpoint (có thể có tiêu đề "Confirm Your Identity | Facebook")
 // thành hồ sơ live, đồng thời tránh check live profile có nút "upload photo" thành checkpoint 282.
 const NON_PROFILE_TITLE_RE =
-  /^(log in|login|facebook|đăng nhập|confirm your identity|verify your identity|confirm it'?s you|xác minh danh tính|xác nhận danh tính|khóa tài khoản|unlock your account|secure your account)/i
+  /^(log in|login|facebook|đăng nhập|confirm your identity|verify your identity|confirm it'?s you|xác minh danh tính|xác nhận danh tính|khóa tài khoản|unlock your account|secure your account|disabled|suspended|deactivated|vô hiệu hóa|tạm ngưng)/i
 
 /** Loại bỏ thẻ HTML/script/style khỏi HTML nhận về, trả về văn bản thuần để phân loại. */
 function htmlToText(html: string): string {
@@ -139,14 +191,32 @@ export async function detectStateByUid(
   // URL đã bị chuyển hướng tới TƯỜNG CHECKPOINT (khi check kèm cookie phiên, Facebook đưa thẳng tới
   // tường) — phải xét TRƯỚC các pattern nội dung vì tường thường không chứa "temporarily unavailable"
   // và có thể chứa role="main" → nếu để các bước dưới xử lý sẽ bị nhận nhầm là live.
+  // URL redirect → checkpoint
   if (lowerUrl.includes('/checkpoint/') || lowerUrl.includes('checkpoint.php')) {
-    return { status: 'checkpoint', checkpointType: detectCheckpointType(body) }
+    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
+    const titleText = (titleMatch ? titleMatch[1].replace(/<[^>]+>/g, '') : '').toLowerCase()
+    const type = detectCheckpointType(body) ?? detectCheckpointType(titleText)
+    return { status: 'checkpoint', checkpointType: type }
   }
+  // URL redirect → banned/disabled
+  if (
+    lowerUrl.includes('/disabled') || lowerUrl.includes('/recover') ||
+    lowerUrl.includes('/suspended') || lowerUrl.includes('/banned') ||
+    lowerUrl.includes('/confirm_email')
+  ) return { status: 'banned' }
+  // Nội dung chứa pattern banned
   if (UID_BANNED_RE.test(body)) return { status: 'banned' }
+  // Kiểm tra title cho banned (Facebook有时 chỉ đổi title, nội dung vẫn role="main")
+  const titleMatchForBanned = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
+  const titleForBanned = (titleMatchForBanned ? titleMatchForBanned[1].replace(/<[^>]+>/g, '') : '').toLowerCase()
+  if (/disabled|suspended|deactivated|vô hiệu hóa|tạm ngưng/.test(titleForBanned)) return { status: 'banned' }
   if (UID_CHECKPOINT_RE.test(body)) {
     // Loại checkpoint trả về null nếu tường (HTML thô không render JS) không đọc được nội dung đặc trưng
-    // 282/956 — người gọi (có thông tin acc) tự quyết định giữ loại đã biết thay vì mặc định 282
-    return { status: 'checkpoint', checkpointType: detectCheckpointType(body) }
+    // 282/956 — kiểm tra thêm title/meta SPA checkpoint để tăng tỷ lệ phát hiện
+    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
+    const titleText = (titleMatch ? titleMatch[1].replace(/<[^>]+>/g, '') : '').toLowerCase()
+    const type = detectCheckpointType(body) ?? detectCheckpointType(titleText)
+    return { status: 'checkpoint', checkpointType: type }
   }
   if (UID_DEAD_RE.test(body)) return { status: 'dead' }
   // Tiêu đề trang có tên người dùng ("Tên | Facebook") — profile tồn tại → acc sống.
@@ -160,24 +230,57 @@ export async function detectStateByUid(
     return lowerUrl.includes('next') ? { status: 'live' } : { status: 'unknown' }
   }
   // Trang hồ sơ thực sự có vùng nội dung chính
-  if (/role="main"/.test(html)) return { status: 'live' }
+  if (/role="main"/.test(html)) {
+    // Loại trừ: trang banned/disabled cũng có [role="main"] — kiểm tra nội dung
+    const mainSection = body.slice(body.indexOf('role="main"'), body.indexOf('role="main"') + 3000)
+    if (/disabled|suspended|blocked|banned|deactivated|vô hiệu|tạm ngưng|khóa.*vĩnh/.test(mainSection)) {
+      return { status: 'banned' }
+    }
+    return { status: 'live' }
+  }
   return { status: 'unknown' }
 }
 
 /** Nhận diện trạng thái tài khoản từ trang đang mở. */
 export async function detectState(page: Page): Promise<AccountStatus> {
   const url = page.url().toLowerCase()
+
+  // 1) URL redirect → checkpoint
   if (url.includes('/checkpoint/') || url.includes('checkpoint.php')) return 'checkpoint'
 
+  // 2) URL redirect → banned/disabled
+  if (
+    url.includes('/disabled') || url.includes('/recover') ||
+    url.includes('/suspended') || url.includes('/banned') ||
+    url.includes('/confirm_email')
+  ) return 'banned'
+
+  // 3) Đọc nội dung trang
   const body = (await page.locator('body').innerText().catch(() => '')).slice(0, 8000).toLowerCase()
 
+  // 4) Kiểm tra BANNED TRƯỚC (ưu tiên cao nhất — acc bị khóa vẫn có thể chứa từ "checkpoint" trong body)
   if (BANNED_PATTERNS.some((p) => body.includes(p))) return 'banned'
   if (CHECKPOINT_PATTERNS.some((p) => body.includes(p))) return 'checkpoint'
   if (DEAD_PATTERNS.some((p) => body.includes(p))) return 'dead'
   if (url.includes('/login') || url.includes('login.php')) return 'dead'
 
+  // 5) Kiểm tra title trang — title chứa "disabled" / "suspended" = banned
+  const pageTitle = (await page.title().catch(() => '') ?? '').toLowerCase()
+  if (
+    /disabled|suspended|deactivated|vô hiệu hóa|tạm ngưng/.test(pageTitle)
+  ) return 'banned'
+
+  // 6) Fallback: [role="main"] — nhưng kiểm tra thêm nội dung trang
+  //    Trang banned/disabled cũng có [role="main"] → cần loại trừ
   const mainCount = await page.locator('[role="main"]').count().catch(() => 0)
-  if (mainCount > 0) return 'live'
+  if (mainCount > 0) {
+    // Kiểm tra thêm: nếu body chứa các từ khóa "banned" ngay cả khi không match pattern chính xác
+    const mainText = (await page.locator('[role="main"]').innerText().catch(() => '') ?? '').toLowerCase()
+    if (
+      /disabled|suspended|blocked|banned|deactivated|vô hiệu|tạm ngưng|khóa.*vĩnh/.test(mainText)
+    ) return 'banned'
+    return 'live'
+  }
   return 'unknown'
 }
 
@@ -588,33 +691,151 @@ export async function scanAccountInfo(account: Account, proxy?: ProxyInfo | null
 
 // ---------- Hành vi "giống người" ----------
 
+// Di chuyển chuột theo đường cong bezier tự nhiên (thay vì move thẳng)
+async function humanMouseMove(page: Page, fromX: number, fromY: number, toX: number, toY: number): Promise<void> {
+  const steps = randInt(8, 18)
+  // Tạo control point ngẫu nhiên cho đường cong bezier
+  const cpX = (fromX + toX) / 2 + randInt(-150, 150)
+  const cpY = (fromY + toY) / 2 + randInt(-80, 80)
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps
+    // Quadratic bezier interpolation
+    const x = (1 - t) * (1 - t) * fromX + 2 * (1 - t) * t * cpX + t * t * toX
+    const y = (1 - t) * (1 - t) * fromY + 2 * (1 - t) * t * cpY + t * t * toY
+    await page.mouse.move(x, y).catch(() => undefined)
+    await sleep(randInt(5, 20)) // Di chuyển mượt, mỗi bước ~5-20ms
+  }
+}
+
+// Di chuyển chuột ngẫu nhiên trong viewport (khi "nghỉ" giữa các hành động)
+async function randomMouseJitter(page: Page): Promise<void> {
+  if (Math.random() > 0.4) return // Chỉ jitter 40% lần
+  const x = randInt(100, 1200)
+  const y = randInt(80, 700)
+  await page.mouse.move(x, y).catch(() => undefined)
+  await sleep(randInt(200, 600))
+}
+
 async function humanScroll(page: Page, minSteps = 4, maxSteps = 9): Promise<void> {
   const steps = randInt(minSteps, maxSteps)
+  let lastX = randInt(200, 800)
+  let lastY = randInt(200, 500)
   for (let i = 0; i < steps; i++) {
-    await page.mouse.wheel(0, randInt(500, 1100)).catch(() => undefined)
-    await sleep(randInt(800, 2000))
-    if (Math.random() < 0.45) {
-      await page.mouse.move(randInt(120, 1200), randInt(100, 700)).catch(() => undefined)
-      await sleep(randInt(400, 1100))
+    // Scroll với khoảng cách ngẫu nhiên hơn (có cả scroll lên)
+    const scrollDown = Math.random() > 0.15 // 85% scroll xuống, 15% scroll lên
+    const delta = scrollDown ? randInt(300, 1200) : -randInt(100, 400)
+    await page.mouse.wheel(0, delta).catch(() => undefined)
+    await sleep(randInt(600, 2200))
+    // Di chuyển chuột ngẫu nhiên sau khi scroll (giống người đang đọc)
+    if (Math.random() < 0.6) {
+      const newX = randInt(100, 1200)
+      const newY = randInt(100, 700)
+      await humanMouseMove(page, lastX, lastY, newX, newY)
+      lastX = newX
+      lastY = newY
+      await sleep(randInt(300, 1200))
+    }
+    // Đôi khi dừng lại lâu hơn (giống đang đọc nội dung)
+    if (Math.random() < 0.25) {
+      await sleep(randInt(1500, 3500))
     }
   }
 }
 
 async function humanType(page: Page, text: string): Promise<void> {
-  for (const ch of text ?? '') {
+  const chars = text ?? ''
+  let lastChar = ''
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i]
     await page.keyboard.type(ch).catch(() => undefined)
-    await sleep(randInt(60, 200))
+    // Gõ nhanh hơn cho chữ cái thường, chậm hơn cho số/dấu câu/spaces
+    let delay: number
+    if (/[^a-zA-Z]/.test(ch)) {
+      delay = randInt(80, 250) // Dấu, số: chậm hơn
+    } else if (ch === lastChar) {
+      delay = randInt(30, 90) // Gõ trùng chữ cái: nhanh hơn
+    } else {
+      delay = randInt(40, 150) // Chữ cái thường
+    }
+    // Đôi khi pause ngắn (giống đang suy nghĩ)
+    if (Math.random() < 0.08) delay += randInt(200, 600)
+    await sleep(delay)
+    lastChar = ch
   }
 }
 
+// Phản ứng Facebook: Like, Love, Haha, Wow, Sad, Angry
+// Weighted: Like 45%, Love 25%, Haha 12%, Wow 8%, Sad 5%, Angry 5%
+const REACTION_WEIGHTS: { label: string; emoji: string; weight: number }[] = [
+  { label: 'Like', emoji: '👍', weight: 45 },
+  { label: 'Love', emoji: '❤️', weight: 25 },
+  { label: 'Haha', emoji: '😆', weight: 12 },
+  { label: 'Wow', emoji: '😮', weight: 8 },
+  { label: 'Sad', emoji: '😢', weight: 5 },
+  { label: 'Angry', emoji: '😡', weight: 5 }
+]
+
+function pickReaction(): string {
+  const total = REACTION_WEIGHTS.reduce((s, r) => s + r.weight, 0)
+  let r = Math.random() * total
+  for (const reaction of REACTION_WEIGHTS) {
+    r -= reaction.weight
+    if (r <= 0) return reaction.label
+  }
+  return 'Like'
+}
+
 async function likeRandomPost(page: Page): Promise<boolean> {
+  // Bước 1: Tìm nút Like/Thích
   const likes = page.locator('[aria-label="Like"], [aria-label="Thích"]')
   const n = await likes.count().catch(() => 0)
   if (n === 0) return false
   const idx = randInt(0, Math.min(n, 15) - 1)
   const el = likes.nth(idx)
   if (!(await el.isVisible().catch(() => false))) return false
-  await el.click({ timeout: 5000 }).catch(() => undefined)
+  // Di chuyển chuột tới nút trước khi click (giống người thật)
+  const box = await el.boundingBox().catch(() => null)
+  if (box) {
+    await humanMouseMove(page, randInt(100, 600), randInt(100, 400), box.x + box.width / 2 + randInt(-5, 5), box.y + box.height / 2 + randInt(-3, 3))
+    await sleep(randInt(100, 300))
+  }
+
+  // Bước 2: Chọn reaction ngẫu nhiên (45% Like, 25% Love, 12% Haha, 8% Wow, 5% Sad, 5% Angry)
+  const reaction = pickReaction()
+  if (reaction === 'Like') {
+    // Click trực tiếp = Like (reaction mặc định)
+    await el.click({ timeout: 5000 }).catch(() => undefined)
+    await sleep(randInt(1500, 3500))
+    return true
+  }
+
+  // Các reaction khác: hover để mở panel, rồi click reaction
+  await el.hover({ timeout: 5000 }).catch(() => undefined)
+  await sleep(randInt(400, 900)) // Chờ panel reaction hiện
+
+  // Map reaction label → aria-label trên Facebook
+  const reactionMap: Record<string, string[]> = {
+    Love: ['Love', 'Thương thương'],
+    Haha: ['Haha'],
+    Wow: ['Wow'],
+    Sad: ['Sad', 'Buồn'],
+    Angry: ['Angry', 'Phẫn nộ']
+  }
+  const selectors = (reactionMap[reaction] || ['Like']).map(
+    (label) => `[aria-label="${label}"]`
+  ).join(', ')
+  const reactionEl = page.locator(selectors).first()
+  if ((await reactionEl.count().catch(() => 0)) > 0) {
+    const rBox = await reactionEl.boundingBox().catch(() => null)
+    if (rBox) {
+      await humanMouseMove(page, box ? box.x + box.width / 2 : randInt(200, 600), box ? box.y : randInt(200, 400), rBox.x + rBox.width / 2 + randInt(-3, 3), rBox.y + rBox.height / 2 + randInt(-2, 2))
+      await sleep(randInt(50, 200))
+    }
+    await reactionEl.click({ timeout: 3000 }).catch(() => undefined)
+  } else {
+    // Fallback: click Like bình thường nếu không tìm thấy reaction panel
+    await el.click({ timeout: 5000 }).catch(() => undefined)
+  }
   await sleep(randInt(1500, 3500))
   return true
 }
@@ -626,6 +847,11 @@ async function addRandomFriend(page: Page): Promise<boolean> {
   const idx = randInt(0, Math.min(n, 10) - 1)
   const el = btns.nth(idx)
   if (!(await el.isVisible().catch(() => false))) return false
+  const box = await el.boundingBox().catch(() => null)
+  if (box) {
+    await humanMouseMove(page, randInt(100, 600), randInt(100, 400), box.x + box.width / 2 + randInt(-5, 5), box.y + box.height / 2 + randInt(-3, 3))
+    await sleep(randInt(100, 300))
+  }
   await el.click({ timeout: 5000 }).catch(() => undefined)
   await sleep(randInt(2000, 4500))
   return true
@@ -809,6 +1035,831 @@ export async function runAction(opts: RunActionOptions): Promise<ActionResult> {
       return { ok: true, detail: `Đã ${actionLabel[opts.action]} ${done} lần` }
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
+    } finally {
+      await ctx?.close().catch(() => undefined)
+    }
+  })
+}
+
+// =====================================================================
+// LONG SESSION: Chạy liên tục hàng giờ, mô phỏng người dùng thật
+// =====================================================================
+
+export interface LongSessionOptions {
+  account: Account
+  proxy?: ProxyInfo | null
+  /** Tỷ lệ các hành động (tổng = 100). Null = dùng mặc định */
+  weights?: Record<string, number>
+  /** Hệ số delay: 0.6 = nhanh hơn, 1.0 = bình thường, 1.5 = chậm hơn */
+  delayMultiplier?: number
+}
+
+export interface LongSessionResult {
+  ok: boolean
+  message: string
+  stats: {
+    actions: number
+    likes: number
+    comments: number
+    scrolls: number
+    profileVisits: number
+    friendsAdded: number
+    errors: number
+    durationMs: number
+  }
+}
+
+// Trọng số chọn hành động — Facebook-like browsing pattern
+// Feed scroll chiếm phần lớn (60%), Like (15%), Comment (8%), Visit profile (7%),
+// Add friend (3%), Rest (7%)
+interface WeightedAction {
+  name: string
+  weight: number
+  minDuration: number // ms tối thiểu cho hành động này
+  maxDuration: number // ms tối đa
+}
+
+const LONG_SESSION_ACTIONS: WeightedAction[] = [
+  { name: 'feedScroll', weight: 55, minDuration: 15000, maxDuration: 45000 },
+  { name: 'like', weight: 15, minDuration: 8000, maxDuration: 25000 },
+  { name: 'comment', weight: 8, minDuration: 12000, maxDuration: 35000 },
+  { name: 'visitProfile', weight: 8, minDuration: 10000, maxDuration: 30000 },
+  { name: 'addFriend', weight: 4, minDuration: 8000, maxDuration: 20000 },
+  { name: 'acceptFriend', weight: 3, minDuration: 6000, maxDuration: 15000 },
+  { name: 'viewNotifications', weight: 5, minDuration: 8000, maxDuration: 20000 },
+  { name: 'browseMarketplace', weight: 3, minDuration: 15000, maxDuration: 40000 },
+  { name: 'viewStories', weight: 2, minDuration: 10000, maxDuration: 25000 },
+  { name: 'searchFriend', weight: 3, minDuration: 10000, maxDuration: 25000 },
+  { name: 'joinGroup', weight: 2, minDuration: 8000, maxDuration: 20000 },
+  { name: 'likePage', weight: 2, minDuration: 8000, maxDuration: 18000 },
+  { name: 'postStatus', weight: 2, minDuration: 15000, maxDuration: 35000 },
+  { name: 'sharePost', weight: 2, minDuration: 10000, maxDuration: 20000 },
+  { name: 'addStory', weight: 1, minDuration: 10000, maxDuration: 25000 },
+  { name: 'editProfile', weight: 1, minDuration: 8000, maxDuration: 15000 }
+]
+
+// Phân phối hành động theo "thời gian trong ngày" — buổi sáng like nhiều hơn, tối comment nhiều hơn
+function getActionWeights(hour: number): WeightedAction[] {
+  const base = [...LONG_SESSION_ACTIONS]
+  // Buổi sáng (6-11h): scroll nhiều, like nhiều
+  if (hour >= 6 && hour < 12) {
+    base.find(a => a.name === 'like')!.weight = 20
+    base.find(a => a.name === 'feedScroll')!.weight = 50
+  }
+  // Buổi trưa (12-14h): nghỉ — scroll ít, browser ít
+  else if (hour >= 12 && hour < 14) {
+    base.find(a => a.name === 'feedScroll')!.weight = 60
+    base.find(a => a.name === 'comment')!.weight = 3
+    base.find(a => a.name === 'addFriend')!.weight = 1
+    base.find(a => a.name === 'acceptFriend')!.weight = 2
+  }
+  // Buổi chiều (14-18h): hoạt động bình thường — searchFriend + likePage nhiều hơn
+  else if (hour >= 14 && hour < 18) {
+    base.find(a => a.name === 'comment')!.weight = 10
+    base.find(a => a.name === 'visitProfile')!.weight = 8
+    base.find(a => a.name === 'searchFriend')!.weight = 6
+    base.find(a => a.name === 'likePage')!.weight = 4
+  }
+  // Buổi tối (18-23h): activity cao — comment nhiều, xem story, join group
+  else if (hour >= 18 && hour < 23) {
+    base.find(a => a.name === 'comment')!.weight = 12
+    base.find(a => a.name === 'viewStories')!.weight = 4
+    base.find(a => a.name === 'feedScroll')!.weight = 40
+    base.find(a => a.name === 'joinGroup')!.weight = 4
+    base.find(a => a.name === 'likePage')!.weight = 3
+  }
+  // Đêm khuya (23-6h): rất ít activity
+  else {
+    base.find(a => a.name === 'feedScroll')!.weight = 70
+    base.find(a => a.name === 'like')!.weight = 8
+    base.find(a => a.name === 'comment')!.weight = 2
+    base.find(a => a.name === 'addFriend')!.weight = 1
+    base.find(a => a.name === 'acceptFriend')!.weight = 1
+  }
+  return base
+}
+
+function pickWeightedAction(weights: WeightedAction[]): WeightedAction {
+  const total = weights.reduce((s, a) => s + a.weight, 0)
+  let r = Math.random() * total
+  for (const a of weights) {
+    r -= a.weight
+    if (r <= 0) return a
+  }
+  return weights[weights.length - 1]
+}
+
+// --- Các hành động nhỏ trong long session ---
+
+async function actionFeedScroll(page: Page): Promise<{ ok: boolean; detail: string }> {
+  await gotoBase(page)
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  // Cuộn ngẫu nhiên 5-15 lần, thỉnh thoảng pause "đọc bài"
+  const scrolls = randInt(5, 15)
+  let likes = 0
+  for (let i = 0; i < scrolls; i++) {
+    const delta = randInt(300, 1200)
+    await page.mouse.wheel(0, delta).catch(() => undefined)
+    await sleep(randInt(800, 2500))
+    // Di chuyển chuột ngẫu nhiên
+    if (Math.random() < 0.5) {
+      await page.mouse.move(randInt(100, 1200), randInt(100, 700)).catch(() => undefined)
+      await sleep(randInt(300, 800))
+    }
+    // Đọc bài: pause 2-5s
+    if (Math.random() < 0.35) {
+      await sleep(randInt(2000, 5000))
+    }
+    // Like ngẫu nhiên
+    if (Math.random() < 0.25) {
+      if (await likeRandomPost(page)) likes++
+    }
+  }
+  return { ok: true, detail: `Scroll ${scrolls} lần, like ${likes}` }
+}
+
+async function actionLike(page: Page): Promise<{ ok: boolean; detail: string }> {
+  await gotoBase(page)
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  // Scroll 2-4 lần rồi like
+  await humanScroll(page, 2, 4)
+  let liked = 0
+  const target = randInt(2, 5)
+  for (let i = 0; i < target; i++) {
+    await humanScroll(page, 1, 2)
+    if (await likeRandomPost(page)) liked++
+    await sleep(randInt(3000, 7000))
+  }
+  return { ok: true, detail: `Like ${liked}/${target} bài viết` }
+}
+
+async function actionComment(page: Page): Promise<{ ok: boolean; detail: string }> {
+  const settings = getSettings()
+  const pool = settings.commentPool.filter((s) => s.trim().length > 0)
+  if (pool.length === 0) return { ok: true, detail: 'Bỏ qua comment (danh sách trống)' }
+  await gotoBase(page)
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  await humanScroll(page, 2, 5)
+  let commented = 0
+  const target = randInt(1, 2)
+  for (let i = 0; i < target; i++) {
+    if (await typeComment(page, pool[randInt(0, pool.length - 1)])) commented++
+    await sleep(randInt(5000, 12000))
+  }
+  return { ok: true, detail: `Comment ${commented}/${target} bài viết` }
+}
+
+async function actionVisitProfile(page: Page, account: Account): Promise<{ ok: boolean; detail: string }> {
+  // Random visit: hồ sơ mình hoặc hồ sơ bạn bè ngẫu nhiên
+  const selfProfile = Math.random() < 0.3
+  const target = selfProfile
+    ? (account.uid ? `https://www.facebook.com/profile.php?id=${account.uid}` : 'https://www.facebook.com/me')
+    : undefined
+  await gotoBase(page, target)
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  await humanScroll(page, 3, 8)
+  if (Math.random() < 0.4) await likeRandomPost(page)
+  return { ok: true, detail: `Ghé thăm hồ sơ ${selfProfile ? 'của mình' : 'ngẫu nhiên'}` }
+}
+
+// ---- Phát hiện cảnh báo kết bạn từ Facebook ----
+// Khi Facebook chặn gửi kết bạn, sẽ hiện dialog/popup với nội dung:
+// "Bạn không thể gửi thêm lời mời kết bạn" / "You can't send more friend requests"
+// "Try again in X days" / "Đã đạt giới hạn"
+const FRIEND_WARNING_PATTERNS = [
+  /you can't send more friend requests/i,
+  /bạn không thể gửi thêm lời mời kết bạn/i,
+  /friend request limit/i,
+  /đã đạt giới hạn lời mời/i,
+  /try again in \d+ day/i,
+  /thử lại sau \d+ ngày/i,
+  /your friend requests are being limited/i,
+  /lời mời kết bạn.*bị hạn chế/i,
+  /slow down/i,
+  /chậm lại/i,
+  /unable to send request/i,
+  /không thể gửi lời mời/i,
+  /you've been temporarily blocked/i,
+  /bị chặn tạm thời/i,
+  /confirm your identity/i,
+  /xác minh danh tính/i
+]
+
+/** Kiểm tra trang có cảnh báo kết bạn không. Trả về nội dung cảnh báo hoặc null. */
+async function checkFriendRequestWarning(page: Page): Promise<string | null> {
+  try {
+    // Kiểm tra dialog/popup cảnh báo
+    const dialogs = page.locator('div[role="dialog"], div[role="alertdialog"], div[role="alert"]')
+    const dialogCount = await dialogs.count().catch(() => 0)
+    for (let i = 0; i < dialogCount; i++) {
+      const text = await dialogs.nth(i).textContent().catch(() => '')
+      if (text && FRIEND_WARNING_PATTERNS.some((p) => p.test(text))) {
+        return text.slice(0, 200)
+      }
+    }
+    // Kiểm tra nội dung trang
+    const bodyText = await page.textContent('body').catch(() => '')
+    if (bodyText && FRIEND_WARNING_PATTERNS.some((p) => p.test(bodyText))) {
+      const match = FRIEND_WARNING_PATTERNS.find((p) => p.test(bodyText))
+      const m = bodyText.match(match!)
+      return m ? m[0].slice(0, 200) : bodyText.slice(0, 200)
+    }
+  } catch {
+    // ignore
+  }
+  return null
+}
+
+/** Đóng dialog cảnh báo (nếu có) */
+async function dismissFriendWarning(page: Page): Promise<void> {
+  try {
+    const closeBtn = page.locator('div[role="dialog"] div[aria-label="Close"], div[role="dialog"] div[aria-label="Đóng"], div[role="dialog"] button:has-text("OK"), div[role="dialog"] button:has-text("Đã hiểu")')
+    if ((await closeBtn.count().catch(() => 0)) > 0) {
+      await closeBtn.first().click({ timeout: 3000 }).catch(() => undefined)
+      await sleep(randInt(500, 1000))
+    }
+  } catch {
+    // ignore
+  }
+}
+
+// Flag toàn cục: true = Facebook đang chặn kết bạn, bỏ qua tất cả hành động kết bạn
+let _friendRequestBlocked = false
+export function isFriendRequestBlocked(): boolean { return _friendRequestBlocked }
+export function resetFriendRequestBlocked(): void { _friendRequestBlocked = false }
+
+async function actionAddFriend(page: Page): Promise<{ ok: boolean; detail: string }> {
+  if (_friendRequestBlocked) return { ok: false, detail: 'Bỏ qua kết bạn (Facebook đang chặn)' }
+  await gotoBase(page, 'https://www.facebook.com/friends/suggestions')
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  await humanScroll(page, 2, 4)
+  let added = 0
+  const target = randInt(1, 3)
+  for (let i = 0; i < target; i++) {
+    if (isStopRequested()) break
+    const result = await addRandomFriend(page)
+    if (result) {
+      added++
+      // Kiểm tra cảnh báo SAU khi gửi kết bạn
+      const warning = await checkFriendRequestWarning(page)
+      if (warning) {
+        _friendRequestBlocked = true
+        addLog('warn', `[addFriend] ⚠️ Facebook chặn kết bạn: ${warning}`)
+        await dismissFriendWarning(page)
+        break
+      }
+    }
+    await sleep(randInt(3000, 8000))
+  }
+  return { ok: true, detail: `Kết bạn ${added}/${target}${_friendRequestBlocked ? ' (BLOCKED)' : ''}` }
+}
+
+async function actionAcceptFriend(page: Page): Promise<{ ok: boolean; detail: string }> {
+  // Vào trang lời mời kết bạn
+  await gotoBase(page, 'https://www.facebook.com/friends/requests')
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  await sleep(randInt(2000, 4000))
+  await humanScroll(page, 1, 3)
+  await sleep(randInt(1500, 3000))
+
+  // Tìm tất cả nút "Confirm" / "Xác nhận" / "Chấp nhận" trong danh sách lời mời
+  const confirmSelectors = [
+    '[aria-label="Confirm"], [aria-label="Xác nhận"], [aria-label="Chấp nhận"]',
+    'div[role="button"]:has-text("Confirm"), div[role="button"]:has-text("Xác nhận"), div[role="button"]:has-text("Chấp nhận")'
+  ].join(', ')
+  const btns = page.locator(confirmSelectors)
+  const n = await btns.count().catch(() => 0)
+  if (n === 0) return { ok: true, detail: 'Không có lời mời kết bạn nào' }
+
+  // Chấp nhận 1-3 lời mời ngẫu nhiên
+  let accepted = 0
+  const target = randInt(1, Math.min(3, n))
+  for (let i = 0; i < target; i++) {
+    if (isStopRequested()) break
+    const idx = randInt(0, Math.min(n, 10) - 1)
+    const el = btns.nth(idx)
+    if (!(await el.isVisible().catch(() => false))) continue
+    const box = await el.boundingBox().catch(() => null)
+    if (box) {
+      await humanMouseMove(page, randInt(100, 600), randInt(100, 400), box.x + box.width / 2 + randInt(-5, 5), box.y + box.height / 2 + randInt(-3, 3))
+      await sleep(randInt(100, 300))
+    }
+    await el.click({ timeout: 5000 }).catch(() => undefined)
+    await sleep(randInt(2000, 5000))
+    accepted++
+  }
+  return { ok: true, detail: `Đồng ý ${accepted}/${target} lời mời kết bạn` }
+}
+
+/** Tìm và kết bạn theo danh sách từ khóa (VD: "Hà Nội", "25 tuổi", "đại học") */
+async function actionSearchFriend(page: Page): Promise<{ ok: boolean; detail: string }> {
+  if (_friendRequestBlocked) return { ok: false, detail: 'Bỏ qua tìm bạn (Facebook đang chặn kết bạn)' }
+  const settings = getSettings()
+  const keywords: string[] = settings.friendKeywords?.filter((s: string) => s.trim().length > 0) ?? []
+  if (keywords.length === 0) {
+    return { ok: true, detail: 'Bỏ qua tìm bạn (chưa cấu hình từ khóa)' }
+  }
+  // Chọn 1 từ khóa ngẫu nhiên
+  const keyword = keywords[randInt(0, keywords.length - 1)]
+  addLog('info', `[searchFriend] Tìm bạn với từ khóa: "${keyword}"`)
+  // Tìm kiếm trên Facebook
+  await page.goto(`https://www.facebook.com/search/people/?q=${encodeURIComponent(keyword)}`, {
+    waitUntil: 'domcontentloaded', timeout: 45000
+  })
+  await sleep(randInt(3000, 6000))
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  await humanScroll(page, 2, 4)
+  await sleep(randInt(1500, 3000))
+
+  // Tìm nút "Add Friend" / "Kết bạn" trong kết quả tìm kiếm
+  const addBtns = page.getByRole('button', { name: /add friend|thêm bạn|kết bạn|add friend$/i })
+  const n = await addBtns.count().catch(() => 0)
+  if (n === 0) return { ok: true, detail: `Không tìm thấy kết quả kết bạn cho "${keyword}"` }
+
+  let added = 0
+  const target = randInt(1, Math.min(5, n))
+  for (let i = 0; i < target; i++) {
+    if (isStopRequested()) break
+    const idx = randInt(0, Math.min(n, 12) - 1)
+    const el = addBtns.nth(idx)
+    if (!(await el.isVisible().catch(() => false))) continue
+    const box = await el.boundingBox().catch(() => null)
+    if (box) {
+      await humanMouseMove(page, randInt(100, 600), randInt(100, 400), box.x + box.width / 2 + randInt(-5, 5), box.y + box.height / 2 + randInt(-3, 3))
+      await sleep(randInt(100, 300))
+    }
+    await el.click({ timeout: 5000 }).catch(() => undefined)
+    await sleep(randInt(3000, 7000))
+    // Kiểm tra cảnh báo SAU khi gửi kết bạn
+    const warning = await checkFriendRequestWarning(page)
+    if (warning) {
+      _friendRequestBlocked = true
+      addLog('warn', `[searchFriend] ⚠️ Facebook chặn kết bạn: ${warning}`)
+      await dismissFriendWarning(page)
+      break
+    }
+    added++
+  }
+  return { ok: true, detail: `Tìm bạn "${keyword}": kết bạn ${added}/${target}${_friendRequestBlocked ? ' (BLOCKED)' : ''}` }
+}
+
+/** Tham gia nhóm Facebook ngẫu nhiên */
+async function actionJoinGroup(page: Page): Promise<{ ok: boolean; detail: string }> {
+  // Vào trang gợi ý nhóm
+  await gotoBase(page, 'https://www.facebook.com/groups/feed/suggestions/')
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  await sleep(randInt(2000, 4000))
+  await humanScroll(page, 2, 5)
+  await sleep(randInt(1500, 3000))
+
+  // Tìm nút "Join" / "Tham gia"
+  const joinBtns = page.locator(
+    'div[role="button"]:has-text("Join"), div[role="button"]:has-text("Tham gia"), '
+    + 'button:has-text("Join"), button:has-text("Tham gia")'
+  )
+  const n = await joinBtns.count().catch(() => 0)
+  if (n === 0) return { ok: true, detail: 'Không có nhóm gợi ý để tham gia' }
+
+  let joined = 0
+  const target = randInt(1, Math.min(3, n))
+  for (let i = 0; i < target; i++) {
+    if (isStopRequested()) break
+    const idx = randInt(0, Math.min(n, 8) - 1)
+    const el = joinBtns.nth(idx)
+    if (!(await el.isVisible().catch(() => false))) continue
+    const box = await el.boundingBox().catch(() => null)
+    if (box) {
+      await humanMouseMove(page, randInt(100, 600), randInt(100, 400), box.x + box.width / 2 + randInt(-5, 5), box.y + box.height / 2 + randInt(-3, 3))
+      await sleep(randInt(100, 300))
+    }
+    await el.click({ timeout: 5000 }).catch(() => undefined)
+    await sleep(randInt(2000, 5000))
+    joined++
+  }
+  return { ok: true, detail: `Tham gia ${joined}/${target} nhóm` }
+}
+
+/** Like trang Facebook theo link hoặc random */
+async function actionLikePage(page: Page): Promise<{ ok: boolean; detail: string }> {
+  const settings = getSettings()
+  const pageLinks: string[] = settings.pageLinks?.filter((s: string) => s.trim().length > 0) ?? []
+  let targetUrl: string
+
+  if (pageLinks.length > 0 && Math.random() < 0.7) {
+    // 70% lần: like trang từ danh sách user nhập
+    targetUrl = pageLinks[randInt(0, pageLinks.length - 1)]
+    addLog('info', `[likePage] Like trang từ danh sách: ${targetUrl}`)
+  } else {
+    // 30% lần: tìm trang ngẫu nhiên qua search
+    const randomQueries = ['music', 'food', 'travel', 'fitness', 'gaming', 'technology', 'art', 'photography']
+    const q = randomQueries[randInt(0, randomQueries.length - 1)]
+    targetUrl = `https://www.facebook.com/search/pages/?q=${encodeURIComponent(q)}`
+    addLog('info', `[likePage] Tìm trang ngẫu nhiên: "${q}"`)
+  }
+
+  await page.goto(targetUrl, { waitUntil: 'domcontentloaded', timeout: 45000 })
+  await sleep(randInt(3000, 6000))
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  await humanScroll(page, 1, 3)
+  await sleep(randInt(1500, 3000))
+
+  // Nếu đang ở trang search → click vào 1 trang đầu tiên
+  if (targetUrl.includes('search/pages')) {
+    const pageLinks2 = page.locator('[role="link"][href*="/pages/"], [role="link"][href*="/profile.php"]')
+    if ((await pageLinks2.count().catch(() => 0)) > 0) {
+      const first = pageLinks2.first()
+      await first.click({ timeout: 5000 }).catch(() => undefined)
+      await sleep(randInt(3000, 5000))
+    }
+  }
+
+  // Tìm nút Like / Thích trên trang
+  const likeBtn = page.locator(
+    '[aria-label="Like"], [aria-label="Thích"], '
+    + 'div[role="button"]:has-text("Like"), div[role="button"]:has-text("Thích")'
+  ).first()
+  if ((await likeBtn.count().catch(() => 0)) === 0) {
+    return { ok: true, detail: 'Không tìm thấy nút Like trên trang' }
+  }
+  const box = await likeBtn.boundingBox().catch(() => null)
+  if (box) {
+    await humanMouseMove(page, randInt(100, 600), randInt(100, 400), box.x + box.width / 2 + randInt(-5, 5), box.y + box.height / 2 + randInt(-3, 3))
+    await sleep(randInt(100, 300))
+  }
+  await likeBtn.click({ timeout: 5000 }).catch(() => undefined)
+  await sleep(randInt(1500, 3000))
+  return { ok: true, detail: `Đã like trang Facebook` }
+}
+
+async function actionViewNotifications(page: Page): Promise<{ ok: boolean; detail: string }> {
+  // Click chuông thông báo
+  const bell = page.locator('[aria-label="Notifications"], [aria-label="Thông báo"]').first()
+  if (!(await bell.count().catch(() => 0))) return { ok: true, detail: 'Không tìm thấy nút thông báo' }
+  const box = await bell.boundingBox().catch(() => null)
+  if (box) {
+    await humanMouseMove(page, randInt(200, 600), randInt(200, 400), box.x + box.width / 2, box.y + box.height / 2)
+    await sleep(randInt(200, 500))
+  }
+  await bell.click({ timeout: 5000 }).catch(() => undefined)
+  await sleep(randInt(2000, 4000))
+  // Đọc thông báo
+  await humanScroll(page, 2, 5)
+  await sleep(randInt(3000, 7000))
+  // Đóng panel
+  await page.keyboard.press('Escape').catch(() => undefined)
+  await sleep(randInt(1000, 2000))
+  return { ok: true, detail: 'Xem thông báo' }
+}
+
+async function actionBrowseMarketplace(page: Page): Promise<{ ok: boolean; detail: string }> {
+  await gotoBase(page, 'https://www.facebook.com/marketplace/')
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  // Browse marketplace: scroll, xem ảnh
+  await humanScroll(page, 4, 8)
+  // Click ngẫu nhiên 1-2 sản phẩm
+  const items = page.locator('[aria-label*="Marketplace"], [data-testid="marketplace-item"]').first()
+  if ((await items.count().catch(() => 0)) > 0) {
+    const box = await items.boundingBox().catch(() => null)
+    if (box) {
+      await humanMouseMove(page, randInt(200, 600), randInt(200, 400), box.x + box.width / 2, box.y + box.height / 2)
+      await sleep(randInt(200, 500))
+    }
+    await items.click({ timeout: 5000 }).catch(() => undefined)
+    await sleep(randInt(3000, 6000))
+  }
+  return { ok: true, detail: 'Dạo Marketplace' }
+}
+
+async function actionViewStories(page: Page): Promise<{ ok: boolean; detail: string }> {
+  await gotoBase(page)
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  // Click vào story đầu tiên
+  const story = page.locator('[aria-label*="Story"], [aria-label*="story"], [role="listitem"]:has([role="img"])').first()
+  if (!(await story.count().catch(() => 0))) return { ok: true, detail: 'Không có story mới' }
+  const box = await story.boundingBox().catch(() => null)
+  if (box) {
+    await humanMouseMove(page, randInt(200, 600), randInt(200, 400), box.x + box.width / 2, box.y + box.height / 2)
+    await sleep(randInt(200, 500))
+  }
+  await story.click({ timeout: 5000 }).catch(() => undefined)
+  // Xem story trong 3-8s
+  await sleep(randInt(3000, 8000))
+  // Bấm next 2-3 lần để xem tiếp
+  for (let i = 0; i < randInt(1, 3); i++) {
+    await page.keyboard.press('ArrowRight').catch(() => undefined)
+    await sleep(randInt(2000, 5000))
+  }
+  // Đóng story
+  await page.keyboard.press('Escape').catch(() => undefined)
+  await sleep(randInt(1000, 2000))
+  return { ok: true, detail: 'Xem stories' }
+}
+
+// ---- Hành động mới: Story, Post, Share, Edit Profile ----
+
+/** Đăng bài viết status lên trang cá nhân */
+async function actionPostStatus(page: Page): Promise<{ ok: boolean; detail: string }> {
+  const settings = getSettings()
+  const pool = settings.commentPool.filter((s) => s.trim().length > 0)
+  const text = pool.length > 0 ? pool[randInt(0, pool.length - 1)] : 'Chúc mọi người một ngày tốt lành!'
+  await gotoBase(page)
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  await sleep(randInt(2000, 4000))
+  // Click "Bạn đang nghĩ gì" / "What's on your mind"
+  const opener = page.locator(
+    '[aria-label="Tạo bài viết"], [aria-label="Create a post"], '
+    + 'div[role="button"]:has-text("Bạn đang nghĩ gì"), div[role="button"]:has-text("What\'s on your mind")'
+  ).first()
+  if ((await opener.count().catch(() => 0)) === 0) return { ok: true, detail: 'Không tìm thấy ô tạo bài viết' }
+  const box = await opener.boundingBox().catch(() => null)
+  if (box) {
+    await humanMouseMove(page, randInt(200, 600), randInt(200, 400), box.x + box.width / 2, box.y + box.height / 2)
+    await sleep(randInt(200, 500))
+  }
+  await opener.click({ timeout: 5000 }).catch(() => undefined)
+  await sleep(randInt(1500, 3000))
+  // Type nội dung
+  const editor = page.locator('div[role="dialog"] [contenteditable="true"]').first()
+  if ((await editor.count().catch(() => 0)) === 0) return { ok: true, detail: 'Không tìm thấy editor bài viết' }
+  await editor.click().catch(() => undefined)
+  await sleep(randInt(500, 1100))
+  await humanType(page, text)
+  await sleep(randInt(800, 1500))
+  // Click nút Đăng
+  const postBtn = page.locator(
+    'div[aria-label="Đăng"], div[aria-label="Post"], '
+    + '[role="button"]:has-text("Đăng"), [role="button"]:has-text("Post")'
+  ).last()
+  if ((await postBtn.count().catch(() => 0)) > 0) {
+    await postBtn.click({ timeout: 5000 }).catch(() => undefined)
+    await sleep(randInt(2000, 4000))
+  }
+  return { ok: true, detail: `Đăng bài: "${text.slice(0, 40)}..."` }
+}
+
+/** Chia sẻ / Share bài viết ngẫu nhiên từ feed */
+async function actionSharePost(page: Page): Promise<{ ok: boolean; detail: string }> {
+  await gotoBase(page)
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  await humanScroll(page, 2, 5)
+  // Tìm nút Share / Chia sẻ
+  const shareBtns = page.locator(
+    '[aria-label="Share"], [aria-label="Chia sẻ"], '
+    + 'div[role="button"]:has-text("Share"), div[role="button"]:has-text("Chia sẻ")'
+  )
+  const n = await shareBtns.count().catch(() => 0)
+  if (n === 0) return { ok: true, detail: 'Không tìm thấy bài viết nào để chia sẻ' }
+  const idx = randInt(0, Math.min(n, 10) - 1)
+  const el = shareBtns.nth(idx)
+  const box = await el.boundingBox().catch(() => null)
+  if (box) {
+    await humanMouseMove(page, randInt(100, 600), randInt(100, 400), box.x + box.width / 2, box.y + box.height / 2)
+    await sleep(randInt(200, 500))
+  }
+  await el.click({ timeout: 5000 }).catch(() => undefined)
+  await sleep(randInt(1500, 3000))
+  // Click "Share now" / "Chia sẻ ngay" trong dialog
+  const shareNow = page.locator(
+    'div[role="button"]:has-text("Share now"), div[role="button"]:has-text("Chia sẻ ngay"), '
+    + 'div[role="button"]:has-text("Share"), div[role="button"]:has-text("Chia sẻ")'
+  ).last()
+  if ((await shareNow.count().catch(() => 0)) > 0) {
+    await shareNow.click({ timeout: 5000 }).catch(() => undefined)
+    await sleep(randInt(2000, 4000))
+  }
+  return { ok: true, detail: 'Đã chia sẻ bài viết' }
+}
+
+/** Đăng Story */
+async function actionAddStory(page: Page): Promise<{ ok: boolean; detail: string }> {
+  await gotoBase(page)
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  await sleep(randInt(2000, 3000))
+  // Click nút "Thêm vào Story" / "Add to Story"
+  const addStory = page.locator(
+    '[aria-label="Add to Story"], [aria-label="Thêm vào Story"], '
+    + 'div[role="button"]:has-text("Add to Story"), div[role="button"]:has-text("Thêm vào Story")'
+  ).first()
+  if ((await addStory.count().catch(() => 0)) === 0) return { ok: true, detail: 'Không tìm thấy nút tạo Story' }
+  await addStory.click({ timeout: 5000 }).catch(() => undefined)
+  await sleep(randInt(2000, 4000))
+  // Chế độ text story: click "Aa" / Text
+  const textMode = page.locator(
+    'div[role="button"]:has-text("Aa"), div[role="button"]:has-text("Text"), '
+    + 'div[role="button"]:has-text("Chữ")'
+  ).first()
+  if ((await textMode.count().catch(() => 0)) > 0) {
+    await textMode.click({ timeout: 5000 }).catch(() => undefined)
+    await sleep(randInt(1500, 3000))
+  }
+  // Type nội dung story
+  const storyInput = page.locator('[contenteditable="true"]').first()
+  if ((await storyInput.count().catch(() => 0)) > 0) {
+    await storyInput.click().catch(() => undefined)
+    await sleep(randInt(500, 1000))
+    const greetings = ['Chào buổi sáng! ☀️', 'Good morning! 🌅', 'Happy day! 😊', 'Have a nice day! 🌸', 'Good vibes only ✨']
+    await humanType(page, greetings[randInt(0, greetings.length - 1)])
+    await sleep(randInt(1000, 2000))
+  }
+  // Click "Share" / "Chia sẻ" để đăng story
+  const shareBtn = page.locator(
+    'div[role="button"]:has-text("Share"), div[role="button"]:has-text("Chia sẻ"), '
+    + 'div[role="button"]:has-text("Post"), div[role="button"]:has-text("Đăng")'
+  ).last()
+  if ((await shareBtn.count().catch(() => 0)) > 0) {
+    await shareBtn.click({ timeout: 5000 }).catch(() => undefined)
+    await sleep(randInt(2000, 4000))
+  }
+  return { ok: true, detail: 'Đã đăng Story' }
+}
+
+/** Chỉnh sửa thông tin hồ sơ (đổi giới thiệu / bio) */
+async function actionEditProfile(page: Page): Promise<{ ok: boolean; detail: string }> {
+  if (!(await page.goto('https://www.facebook.com/me/about', { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => false))) {
+    return { ok: false, detail: 'Không thể vào trang hồ sơ' }
+  }
+  await sleep(randInt(3000, 5000))
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  // Click "Chỉnh sửa" / "Edit" bio
+  const editBtn = page.locator(
+    'div[role="button"]:has-text("Chỉnh sửa"), div[role="button"]:has-text("Edit"), '
+    + 'div[role="button"]:has-text("Thêm thông tin"), div[role="button"]:has-text("Add info")'
+  ).first()
+  if ((await editBtn.count().catch(() => 0)) === 0) return { ok: true, detail: 'Không tìm thấy nút chỉnh sửa hồ sơ' }
+  await editBtn.click({ timeout: 5000 }).catch(() => undefined)
+  await sleep(randInt(1500, 3000))
+  // Đóng dialog
+  await page.keyboard.press('Escape').catch(() => undefined)
+  await sleep(randInt(1000, 2000))
+  return { ok: true, detail: 'Đã xem chỉnh sửa hồ sơ' }
+}
+
+// Map hành động → hàm thực thi
+const ACTION_HANDLERS: Record<string, (page: Page, account: Account) => Promise<{ ok: boolean; detail: string }>> = {
+  feedScroll: (page) => actionFeedScroll(page),
+  like: (page) => actionLike(page),
+  comment: (page) => actionComment(page),
+  visitProfile: (page, acc) => actionVisitProfile(page, acc),
+  addFriend: (page) => actionAddFriend(page),
+  acceptFriend: (page) => actionAcceptFriend(page),
+  viewNotifications: (page) => actionViewNotifications(page),
+  browseMarketplace: (page) => actionBrowseMarketplace(page),
+  viewStories: (page) => actionViewStories(page),
+  searchFriend: (page) => actionSearchFriend(page),
+  joinGroup: (page) => actionJoinGroup(page),
+  likePage: (page) => actionLikePage(page),
+  postStatus: (page) => actionPostStatus(page),
+  sharePost: (page) => actionSharePost(page),
+  addStory: (page) => actionAddStory(page),
+  editProfile: (page) => actionEditProfile(page)
+}
+
+/** Sleep có thể ngắt — check isStopRequested() mỗi checkInterval ms.
+ *  Nếu user bấm Dừng, throw error để thoát ngay khỏi session. */
+async function interruptibleSleep(ms: number, checkInterval = 2000): Promise<void> {
+  const end = Date.now() + ms
+  while (Date.now() < end) {
+    if (isStopRequested()) throw new Error('__STOP_REQUESTED__')
+    await sleep(Math.min(checkInterval, end - Date.now()))
+  }
+}
+
+/** Chạy long session: mở trình duyệt 1 lần, chạy liên tục cho đến khi user bấm Dừng. */
+export async function runLongSession(opts: LongSessionOptions): Promise<LongSessionResult> {
+  return withSlot(async () => {
+    // Reset cờ chặn kết bạn khi bắt đầu session mới
+    resetFriendRequestBlocked()
+    const stats = { actions: 0, likes: 0, comments: 0, scrolls: 0, profileVisits: 0, friendsAdded: 0, friendsAccepted: 0, errors: 0, durationMs: 0 }
+    const sessionStart = Date.now()
+
+    // Xây dựng trọng số hành động: dùng custom weights nếu user cung cấp, nếu không dùng mặc định
+    // Khi user gửi weights → chỉ chạy các hành động có trong danh sách, các hành động khác weight=0
+    const hasCustomWeights = opts.weights && Object.keys(opts.weights).length > 0
+    const weights: WeightedAction[] = LONG_SESSION_ACTIONS.map(a => ({
+      ...a,
+      weight: hasCustomWeights ? (opts.weights![a.name] ?? 0) : a.weight
+    })).filter(a => a.weight > 0) // Bỏ hành động có weight = 0
+
+    if (weights.length === 0) {
+      addLog('warn', `[${opts.account.name}] Long session: không có hành động nào (weights rỗng)`)
+      return { ok: false, message: 'Không có hành động nào được chọn', stats }
+    }
+
+    let ctx: BrowserContext | null = null
+    try {
+      addLog('info', `[${opts.account.name}] Long session: đang mở context...`)
+      ctx = await openContext(opts.account, opts.proxy)
+      addLog('info', `[${opts.account.name}] Long session: context đã mở, đang tạo page...`)
+      const page = await ctx.newPage()
+      page.setDefaultTimeout(20000)
+
+      const actionList = weights.map(a => `${a.name}(${a.weight}%)`).join(', ')
+      addLog('info', `[${opts.account.name}] 🟢 Long session bắt đầu — delay ×${opts.delayMultiplier ?? 1.0} — hành động: ${actionList}`)
+
+      // Chạy VÔ HẠN cho đến khi user bấm Dừng
+      while (true) {
+        // Check stop TRƯỚC mỗi hành động
+        if (isStopRequested()) {
+          addLog('info', `[${opts.account.name}] Đã nhận lệnh dừng — thoát session`)
+          break
+        }
+
+        // Chọn hành động theo trọng số đã cấu hình
+        const action = pickWeightedAction(weights)
+
+        addLog('info', `[${opts.account.name}] [session #${stats.actions + 1}] ${action.name}`)
+
+        try {
+          const handler = ACTION_HANDLERS[action.name]
+          if (handler) {
+            const result = await handler(page, opts.account)
+            if (result.ok) {
+              addLog('info', `[${opts.account.name}] ✅ ${result.detail}`)
+              if (action.name === 'feedScroll' || action.name === 'like') stats.scrolls++
+              if (action.name === 'like') stats.likes++
+              if (action.name === 'comment') stats.comments++
+              if (action.name === 'visitProfile') stats.profileVisits++
+              if (action.name === 'addFriend') stats.friendsAdded++
+              if (action.name === 'acceptFriend') stats.friendsAccepted++
+            } else {
+              addLog('warn', `[${opts.account.name}] ⚠️ ${result.detail}`)
+            }
+          }
+          stats.actions++
+        } catch (err) {
+          // Stop requested trong lúc thực thi hành động
+          if (err instanceof Error && err.message === '__STOP_REQUESTED__') {
+            addLog('info', `[${opts.account.name}] Đã nhận lệnh dừng — thoát session`)
+            break
+          }
+          stats.errors++
+          const msg = err instanceof Error ? err.message : String(err)
+          addLog('error', `[${opts.account.name}] ❌ Lỗi ${action.name}: ${msg.slice(0, 120)}`)
+          if (page.isClosed()) {
+            addLog('warn', `[${opts.account.name}] Page đã đóng — thử mở lại...`)
+            try {
+              const newPage = await ctx!.newPage()
+              ;(page as any).__proto__ = newPage
+            } catch {
+              addLog('error', `[${opts.account.name}] Không thể mở lại page — dừng session`)
+              break
+            }
+          }
+        }
+
+        // Nghỉ giữa các hành động — dùng interruptibleSleep để có thể dừng ngay
+        const hour = new Date().getHours()
+        const delayMult = opts.delayMultiplier ?? 1.0
+        const breakTime = Math.round((hour >= 23 || hour < 6
+          ? randInt(30000, 120000) // Đêm: nghỉ lâu hơn
+          : randInt(15000, 90000)  // Ngày: nghỉ ngắn hơn
+        ) * delayMult)
+        addLog('info', `[${opts.account.name}] ⏸️ Nghỉ ${Math.round(breakTime / 1000)}s (×${delayMult})`)
+        try {
+          await interruptibleSleep(breakTime)
+        } catch {
+          addLog('info', `[${opts.account.name}] Đã nhận lệnh dừng — thoát session`)
+          break
+        }
+
+        // Nghỉ giải lao định kỳ: mỗi ~15-25 hành động, nghỉ 3-8 phút
+        if (stats.actions > 0 && stats.actions % randInt(15, 25) === 0) {
+          const longBreak = Math.round(randInt(3 * 60000, 8 * 60000) * delayMult)
+          addLog('info', `[${opts.account.name}] ☕ Nghỉ giải lao ${Math.round(longBreak / 60000)} phút (sau ${stats.actions} hành động, ×${delayMult})`)
+          try {
+            await interruptibleSleep(longBreak)
+          } catch {
+            addLog('info', `[${opts.account.name}] Đã nhận lệnh dừng — thoát session`)
+            break
+          }
+        }
+      }
+
+      stats.durationMs = Date.now() - sessionStart
+      const mins = Math.round(stats.durationMs / 60000)
+      const msg = `Dừng session: ${stats.actions} hành động trong ${mins} phút (${stats.scrolls} scroll, ${stats.likes} like, ${stats.comments} comment, ${stats.profileVisits} profile, ${stats.friendsAdded} kết bạn, ${stats.friendsAccepted} đồng ý kết bạn, ${stats.errors} lỗi)`
+      addLog('success', `[${opts.account.name}] 🏁 ${msg}`)
+      return { ok: true, message: msg, stats }
+    } catch (err) {
+      stats.durationMs = Date.now() - sessionStart
+      const msg = `Lỗi session: ${(err instanceof Error ? err.message : String(err)).slice(0, 150)}`
+      addLog('error', `[${opts.account.name}] ${msg}`)
+      return { ok: false, message: msg, stats }
     } finally {
       await ctx?.close().catch(() => undefined)
     }

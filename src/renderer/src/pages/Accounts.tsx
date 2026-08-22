@@ -145,6 +145,13 @@ export function Accounts(): JSX.Element {
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [addOpen, setAddOpen] = useState(false)
   const [proxyOpen, setProxyOpen] = useState(false)
+  const [longSessionOpen, setLongSessionOpen] = useState(false)
+  const [longSessionAccIds, setLongSessionAccIds] = useState<string[]>([])
+  const [longSessionRunning, setLongSessionRunning] = useState<boolean>(false)
+  const [longSessionWeights, setLongSessionWeights] = useState<Record<string, number>>({                  feedScroll: 35, like: 15, comment: 7, visitProfile: 6, addFriend: 3,
+    acceptFriend: 4, viewNotifications: 4, browseMarketplace: 2, viewStories: 2,
+    searchFriend: 5, joinGroup: 3, likePage: 3
+  })
   const [editAcc, setEditAcc] = useState<Account | null>(null)
   const [confirmRemove, setConfirmRemove] = useState(false)
   const [testingIds, setTestingIds] = useState<Set<string>>(new Set())
@@ -781,17 +788,18 @@ export function Accounts(): JSX.Element {
             <button className="btn" onClick={() => void doExport()} disabled={accounts.length === 0}>
               <Download size={15} /> Xuất file
             </button>
-            {openContexts.length > 0 && (
-              <button
-                className="btn"
-                onClick={() => {
-                  void window.api.browser.closeAll().then((n) => notify('success', `Đã đóng ${n} cửa sổ trình duyệt`))
-                }}
-                title="Đóng tất cả cửa sổ trình duyệt đang giữ mở"
-              >
-                <X size={15} /> Đóng trình duyệt ({openContexts.length})
-              </button>
-            )}
+            <button
+              className="btn"
+              onClick={() => {
+                void window.api.browser.stopAll().catch(() => undefined)
+                void window.api.browser.closeAll().then((n) =>
+                  notify('success', n > 0 ? `Đã đóng ${n} cửa sổ trình duyệt` : 'Không có cửa sổ nào đang mở')
+                )
+              }}
+              title="Dừng tất cả + Đóng tất cả cửa sổ trình duyệt"
+            >
+              <X size={15} /> Đóng browser {openContexts.length > 0 && `(${openContexts.length})`}
+            </button>
             {(batchLogging || loginProgress?.current || loginIds.size > 0) && (
               <button
                 className="btn btn-danger"
@@ -1033,6 +1041,15 @@ export function Accounts(): JSX.Element {
             >
               <Unlock size={14} /> Giải checkpoint ({selCheckpointCount})
             </button>
+            {selected.size >= 1 && (
+              <button
+                className="btn btn-sm"
+                onClick={() => { setLongSessionAccIds([...selected]); setLongSessionOpen(true) }}
+                title="Chạy long session: mở browser, chạy liên tục nhiều hành động"
+              >
+                <Workflow size={14} /> Long Session ({selected.size})
+              </button>
+            )}
             <button className="btn btn-sm btn-danger" onClick={() => setConfirmRemove(true)}>
               <Trash2 size={14} /> Xóa ({selected.size})
             </button>
@@ -1488,6 +1505,98 @@ export function Accounts(): JSX.Element {
         ids={[...selected]}
         onDone={() => setSelected(new Set())}
       />
+      {/* Long Session Modal */}
+      {longSessionOpen && longSessionAccIds.length > 0 && (
+        <Modal open={longSessionOpen} onClose={() => { if (!longSessionRunning) setLongSessionOpen(false) }} title={`🎯 Long Session (${longSessionAccIds.length} acc)`}>
+          <div style={{ padding: 0, minWidth: 440 }}>
+            <p style={{ fontSize: 13, color: '#888', margin: '0 0 8px' }}>
+              Chọn tỷ lệ các hành động. Session chạy liên tục cho đến khi bạn bấm <b>Dừng</b>.
+            </p>
+            {longSessionAccIds.length > 1 && (
+              <p style={{ fontSize: 12, color: '#5b8def', margin: '0 0 12px' }}>
+                ℹ️ {longSessionAccIds.length} acc sẽ chạy song song, mỗi acc 1 browser riêng.
+              </p>
+            )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              {Object.entries(longSessionWeights).map(([key, val]) => {
+                const labels: Record<string, string> = {
+                  feedScroll: '📰 Cuộn bảng tin',
+                  like: '❤️ Like + Reaction',
+                  comment: '💬 Comment',
+                  visitProfile: '👤 Ghé hồ sơ',
+                  addFriend: '👥 Tự kết bạn',
+                  acceptFriend: '🤝 Đồng ý kết bạn',
+                  searchFriend: '🔍 Tìm bạn theo từ khóa',
+                  joinGroup: '🏘️ Tham gia nhóm',
+                  likePage: '👍 Like trang Facebook',
+                  viewNotifications: '🔔 Xem thông báo',
+                  browseMarketplace: '🛒 Marketplace',
+                  viewStories: '📖 Xem Stories'
+                }
+                return (
+                  <div key={key} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span style={{ width: 170, fontSize: 13 }}>{labels[key] ?? key}</span>
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={val}
+                      onChange={(e) => setLongSessionWeights({ ...longSessionWeights, [key]: Number(e.target.value) })}
+                      style={{ flex: 1 }}
+                      disabled={!!longSessionRunning}
+                    />
+                    <span style={{ width: 36, textAlign: 'right', fontSize: 13, fontFamily: 'monospace' }}>{val}%</span>
+                  </div>
+                )
+              })}
+            </div>
+            <div style={{ marginTop: 16, fontSize: 12, color: '#666' }}>
+              Tổng: {Object.values(longSessionWeights).reduce((a, b) => a + b, 0)}% — hành động có weight = 0 sẽ không chạy
+            </div>
+            <div style={{ marginTop: 16, display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
+              {!longSessionRunning ? (
+                <>
+                  <button className="btn btn-sm" onClick={() => setLongSessionOpen(false)}>Hủy</button>
+                  <button
+                    className="btn btn-sm btn-primary"
+                    onClick={async () => {
+                      setLongSessionRunning(true)
+                      try {
+                        // Chạy song song tất cả acc đã chọn
+                        await Promise.all(longSessionAccIds.map(id =>
+                          window.api.accounts.runLongSession(id, { weights: longSessionWeights }).catch(e => {
+                            console.error(`Long session error for ${id}:`, e)
+                          })
+                        ))
+                      } finally {
+                        setLongSessionRunning(false)
+                      }
+                    }}
+                  >
+                    ▶️ Bắt đầu chạy ({longSessionAccIds.length} acc)
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    className="btn btn-sm btn-danger"
+                    onClick={async () => {
+                      await window.api.browser.stopAll()
+                      await window.api.browser.closeAll().catch(() => undefined)
+                      notify('success', 'Đã dừng session và đóng tất cả browser')
+                    }}
+                  >
+                    ⏹️ Dừng + Đóng browser
+                  </button>
+                  <button className="btn btn-sm" onClick={() => window.api.browser.closeAll()}>
+                    🖥️ Đóng browser
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        </Modal>
+      )}
       <EditAccountModal acc={editAcc} onClose={() => setEditAcc(null)} />
       <ConfirmDialog
         open={confirmRemove}
@@ -1930,19 +2039,28 @@ function AssignProxyModal({
   const [mode, setMode] = useState<'paste' | 'saved'>('paste')
   const [text, setText] = useState('')
   const [proxyId, setProxyId] = useState('')
+  const [assignMode, setAssignMode] = useState<'sequential' | 'shared' | 'roundrobin'>('sequential')
+  const [accountsPerProxy, setAccountsPerProxy] = useState(5)
   // Đang tự kiểm tra sống/chết các proxy vừa gán (hiện spinner + dòng trạng thái)
   const [testing, setTesting] = useState(false)
 
   const parsed = useMemo(() => parseProxies(text), [text])
 
-  // Dự kiến phân bổ khi dán danh sách: ĐÚNG CHÍNH SÁCH "1 acc chỉ dùng 1 proxy" — mỗi acc nhận 1 proxy
-  // RIÊNG, không dùng lại vòng tròn. Nếu proxy ít hơn acc thì chỉ gán được cho số acc bằng số proxy.
-  const distribution =
-    parsed.length === 0
-      ? null
-      : parsed.length >= ids.length
-        ? `Mỗi acc 1 proxy riêng (${ids.length}/${parsed.length})`
-        : `Chỉ đủ proxy cho ${parsed.length}/${ids.length} acc — ${ids.length - parsed.length} acc còn lại KHÔNG được gán (1 acc chỉ dùng 1 proxy)`
+  // Dự kiến phân bổ khi dán danh sách
+  const distribution = useMemo(() => {
+    if (parsed.length === 0) return null
+    if (assignMode === 'shared') {
+      return `Tất cả ${ids.length} acc dùng chung 1 proxy (proxy đầu tiên)`
+    }
+    if (assignMode === 'roundrobin') {
+      return `Vòng tròn: ${parsed.length} proxy → ${ids.length} acc (proxy lặp lại khi hết)`
+    }
+    // sequential
+    if (parsed.length >= ids.length) {
+      return `Mỗi acc 1 proxy riêng (${ids.length}/${parsed.length})`
+    }
+    return `Chỉ đủ proxy cho ${parsed.length}/${ids.length} acc — ${ids.length - parsed.length} acc còn lại KHÔNG được gán`
+  }, [parsed.length, ids.length, assignMode])
 
   const submit = async (): Promise<void> => {
     try {
@@ -1952,7 +2070,7 @@ function AssignProxyModal({
           notify('error', 'Không nhận diện được proxy nào. Định dạng: host:port hoặc host:port:user:pass')
           return
         }
-        const res = await window.api.accounts.assignProxiesMany({ text, accountIds: ids })
+        const res = await window.api.accounts.assignProxiesMany({ text, accountIds: ids, mode: assignMode, accountsPerProxy })
         notify(
           'success',
           res.saved > 0 && res.assigned > 0
@@ -2014,7 +2132,7 @@ function AssignProxyModal({
             {testing
               ? 'Đang kiểm tra proxy...'
               : mode === 'paste'
-                ? `Lưu ${parsed.length || ''} proxy & gán cho ${ids.length} acc`
+                ? `Lưu ${parsed.length || ''} proxy & gán (${assignMode === 'shared' ? 'dùng chung' : assignMode === 'roundrobin' ? 'vòng tròn' : 'tuần tự'}) cho ${ids.length} acc`
                 : `Gán proxy cho ${ids.length} acc`}
           </button>
         </>
@@ -2061,6 +2179,36 @@ function AssignProxyModal({
             {parsed.length > 0 ? `Nhận diện ${parsed.length} proxy hợp lệ · ${distribution}. ` : ''}
             Định dạng: <code>host:port</code> · <code>host:port:user:pass</code> · <code>socks5://host:port</code>
           </span>
+
+          {/* Chọn chế độ phân bổ */}
+          {parsed.length > 0 && (
+            <div style={{ marginTop: 12, padding: '10px 12px', background: '#f8fafc', border: '1px solid #e5e7eb', borderRadius: 6 }}>
+              <label style={{ fontSize: 12, fontWeight: 600, display: 'block', marginBottom: 8 }}>📦 Chế độ phân bổ proxy cho {ids.length} tài khoản:</label>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: assignMode === 'sequential' ? '#eff6ff' : 'transparent' }}>
+                  <input type='radio' name='assignMode' checked={assignMode === 'sequential'} onChange={() => setAssignMode('sequential')} />
+                  <div>
+                    <b>1 acc = 1 proxy riêng</b> (Tuần tự)
+                    <div style={{ fontSize: 11, color: '#888' }}>Mỗi acc nhận 1 proxy riêng. Proxy hết thì acc còn lại không được gán.</div>
+                  </div>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: assignMode === 'roundrobin' ? '#eff6ff' : 'transparent' }}>
+                  <input type='radio' name='assignMode' checked={assignMode === 'roundrobin'} onChange={() => setAssignMode('roundrobin')} />
+                  <div>
+                    <b>Vòng tròn</b> (Nhiều acc dùng chung proxy theo vòng)
+                    <div style={{ fontSize: 11, color: '#888' }}>15 proxy, 20 acc → acc 1-15: proxy 1-15, acc 16-20: proxy 1-5 (lặp lại)</div>
+                  </div>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: assignMode === 'shared' ? '#eff6ff' : 'transparent' }}>
+                  <input type='radio' name='assignMode' checked={assignMode === 'shared'} onChange={() => setAssignMode('shared')} />
+                  <div>
+                    <b>1 proxy dùng chung</b> (Tất cả acc dùng 1 proxy)
+                    <div style={{ fontSize: 11, color: '#888' }}>Tất cả acc dùng chung proxy đầu tiên trong danh sách</div>
+                  </div>
+                </label>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <div className="field">

@@ -61,6 +61,8 @@ export function SettingsPage(): JSX.Element {
         warmIntervalMin: Math.max(1, form.warmIntervalMin || 1),
         warmIntervalMax: Math.max(form.warmIntervalMin || 1, form.warmIntervalMax || 1),
         commentPool: form.commentPool.map((s) => s.trim()).filter(Boolean),
+        friendKeywords: (form.friendKeywords ?? []).map((s: string) => s.trim()).filter(Boolean),
+        pageLinks: (form.pageLinks ?? []).map((s: string) => s.trim()).filter(Boolean),
         twoFaMode: form.twoFaMode,
         twoFaApiUrl: form.twoFaApiUrl ?? '',
         twoFaApiKey: form.twoFaApiKey ?? '',
@@ -333,6 +335,34 @@ export function SettingsPage(): JSX.Element {
             rows={7}
             value={form.commentPool.join('\n')}
             onChange={(e) => set('commentPool', e.target.value.split('\n'))}
+          />
+        </div>
+      </div>
+
+      <div className="form-row" style={{ marginTop: 16 }}>
+        <div style={{ flex: 1 }}>
+          <label style={{ fontWeight: 600 }}>🔍 Từ khóa tìm bạn (Long Session)</label>
+          <label>Mỗi dòng một từ khóa — dùng khi hành động "Tìm bạn theo từ khóa" chạy</label>
+          <textarea
+            className="textarea"
+            rows={3}
+            value={(form.friendKeywords ?? []).join('\n')}
+            onChange={(e) => set('friendKeywords', e.target.value.split('\n'))}
+            placeholder={'Hà Nội\n25 tuổi\nđại học\nIT developer'}
+          />
+        </div>
+      </div>
+
+      <div className="form-row" style={{ marginTop: 16 }}>
+        <div style={{ flex: 1 }}>
+          <label style={{ fontWeight: 600 }}>👍 Link trang Facebook cần like (Long Session)</label>
+          <label>Mỗi dòng một link trang — dùng khi hành động "Like trang Facebook" chạy (70% lấy từ danh sách này, 30% random)</label>
+          <textarea
+            className="textarea"
+            rows={3}
+            value={(form.pageLinks ?? []).join('\n')}
+            onChange={(e) => set('pageLinks', e.target.value.split('\n'))}
+            placeholder={'https://www.facebook.com/cocacola\nhttps://www.facebook.com/thegioinoiungdung'}
           />
         </div>
       </div>

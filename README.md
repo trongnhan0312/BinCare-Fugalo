@@ -37,14 +37,21 @@ npm run dev          # mở app
 File **`.npmrc`** đi kèm trong repo giúp cài đặt nhanh trên mọi máy:
 registry dùng mirror npmmirror và Electron engine tải từ mirror thay vì GitHub.
 
-### Cách 1 — Nhấp đúp `run.bat` (khuyên dùng cho máy mới)
-Nhấp đúp file **`run.bat`** — tự cài thư viện lần đầu, tự kiểm tra/khôi phục Electron nếu thiếu, rồi mở app.
+### Cách 1 — Chạy script khởi động (khuyên dùng cho máy mới)
+
+**Windows:** Nhấp đúp **`run.bat`** — tự cài thư viện lần đầu, tự kiểm tra/khôi phục Electron nếu thiếu, rồi mở app.
+
+**macOS / Linux:** Mở terminal, chạy:
+```bash
+chmod +x run.sh
+./run.sh
+```
+Tự cài thư viện lần đầu, tự kiểm tra Electron, rồi mở app.
 
 > ⚠️ **Lưu ý cho máy mới**: Node.js bản mới (npm 11+, Node 26) có thể chặn script cài đặt của Electron
 > hoặc không giải nén được binary — đó là lý do `npm run dev` trực tiếp sau `npm install` thỉnh thoảng báo
-> lỗi "Electron engine is still missing". **Cách an toàn nhất: chạy `run.bat`** — nó tự xử lý việc này
-> (`npm approve-scripts` + tải và giải nén Electron bằng PowerShell). Nếu vẫn lỗi, gửi nội dung
-> `bincare-run.log` cho người phát triển.
+> lỗi "Electron engine is still missing". **Cách an toàn nhất: chạy `run.bat` (Windows) hoặc `./run.sh` (Mac/Linux)**
+> — nó tự xử lý việc này. Nếu vẫn lỗi, gửi nội dung `bincare-run.log` cho người phát triển.
 
 ### Cách 2 — Bằng lệnh
 ```bash
@@ -104,14 +111,18 @@ npm run typecheck
 │     └─ src/
 │        ├─ pages/        # Tổng quan, Tài khoản, Proxy, Tự động hóa, Nhật ký, Cài đặt
 │        └─ components/   # Component dùng chung
-└─ run.bat                # Khởi động bằng cách nhấp đúp (Windows)
+├─ run.bat                # Khởi động bằng cách nhấp đúp (Windows)
+└─ run.sh                # Khởi động bằng terminal (macOS / Linux)
 ```
 
 ---
 
 ## 🔧 Ghi chú kỹ thuật
 
-- Dữ liệu được ghi tự động vào thư mục dữ liệu của app: `%APPDATA%/bincare/bincare-data.json` (Windows, tên thư mục theo `name` trong package.json).
+- Dữ liệu được ghi tự động vào thư mục dữ liệu của app:
+  - **Windows:** `%APPDATA%/bincare/bincare-data.json`
+  - **macOS:** `~/Library/Application Support/bincare/bincare-data.json`
+  - **Linux:** `~/.config/bincare/bincare-data.json`
 - Công cụ tự động hóa mô phỏng hành vi người dùng: cuộn trang ngẫu nhiên, di chuột, gõ phím từng ký tự, delay ngẫu nhiên — nhưng **không đảm bảo** tránh được phát hiện của Facebook.
-- Nếu gặp lỗi "Không thể khởi động trình duyệt": hãy cài **Google Chrome** (hoặc để Edge), hoặc bật *"Tự tải Chromium"* trong Cài đặt → Trình duyệt rồi chạy lại app.
+- Nếu gặp lỗi "Không thể khởi động trình duyệt": hãy cài **Google Chrome** (macOS: kéo vào Applications, Linux: cài qua apt/snap), hoặc bật *"Tự tải Chromium"* trong Cài đặt → Trình duyệt rồi chạy lại app.
 - Dữ liệu người dùng (acc, proxy, nhật ký, cài đặt) nằm trong thư mục dữ liệu của app trên từng máy, tách biệt với code — clone repo mới không làm mất dữ liệu.

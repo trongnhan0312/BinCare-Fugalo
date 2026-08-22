@@ -45,20 +45,35 @@ function emit(phase: 'downloading' | 'done' | 'error', message: string): void {
 
 // ---------- Phát hiện Chrome/Edge hệ thống ----------
 
-const EDGE_CANDIDATES: ReadonlyArray<readonly [string, string]> = [
+const IS_WIN = process.platform === 'win32'
+const IS_MAC = process.platform === 'darwin'
+const IS_LINUX = process.platform === 'linux'
+
+// Windows: dùng env variable để tìm Program Files
+const EDGE_CANDIDATES_WIN: ReadonlyArray<readonly [string, string]> = [
   ['ProgramFiles(x86)', 'Microsoft/Edge/Application/msedge.exe'],
   ['ProgramFiles', 'Microsoft/Edge/Application/msedge.exe']
 ]
+// macOS: Edge nằm trong /Applications
+const EDGE_CANDIDATES_MAC = ['/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge']
+// Linux: Edge thường nằm trong /opt 或 /usr/bin
+const EDGE_CANDIDATES_LINUX = ['/opt/microsoft/msedge/msedge', '/usr/bin/microsoft-edge-stable', '/usr/bin/microsoft-edge']
 
-function findSystemBrowser(candidates: ReadonlyArray<readonly [string, string]>): boolean {
-  for (const [env, rel] of candidates) {
-    const base = process.env[env]
-    if (!base) continue
-    try {
-      if (existsSync(join(base, rel))) return true
-    } catch {
-      // đường dẫn lạ — bỏ qua
+function findSystemBrowser(): boolean {
+  if (IS_WIN) {
+    for (const [env, rel] of EDGE_CANDIDATES_WIN) {
+      const base = process.env[env]
+      if (!base) continue
+      try {
+        if (existsSync(join(base, rel))) return true
+      } catch {
+        // đường dẫn lạ — bỏ qua
+      }
     }
+  } else if (IS_MAC) {
+    return firstExisting(EDGE_CANDIDATES_MAC) !== null
+  } else if (IS_LINUX) {
+    return firstExisting(EDGE_CANDIDATES_LINUX) !== null
   }
   return false
 }
@@ -77,7 +92,7 @@ function firstExisting(paths: string[]): string | null {
 
 // ---------- Tự phát hiện Google Chrome ở vị trí tùy chỉnh ----------
 
-// Các key registry Chrome đăng ký khi cài đặt — kể cả khi cài vào thư mục tùy chỉnh
+// Windows: các key registry Chrome đăng ký khi cài đặt
 const CHROME_REG_KEYS: string[] = [
   'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe',
   'HKLM\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths\\chrome.exe',
@@ -86,15 +101,16 @@ const CHROME_REG_KEYS: string[] = [
   'HKCU\\Software\\Clients\\StartMenuInternet\\Google Chrome\\shell\\open\\command'
 ]
 
-// Các vị trí Chrome hay được cài ở ổ đĩa khác (không phải ổ hệ thống)
+// Windows: các vị trí Chrome hay được cài ở ổ đĩa khác
 const CHROME_DRIVE_RELATIVES: string[] = [
   'Program Files/Google/Chrome/Application/chrome.exe',
   'Program Files (x86)/Google/Chrome/Application/chrome.exe',
   'Google/Chrome/Application/chrome.exe'
 ]
 
-/** Đọc giá trị mặc định (Default) của một key registry bằng reg.exe (không đi qua shell → không bị đổi đối số). */
+/** Đọc giá trị mặc định (Default) của một key registry bằng reg.exe (Windows only). */
 function regDefaultValue(key: string): string | null {
+  if (!IS_WIN) return null
   try {
     const out = execFileSync('reg', ['query', key, '/ve'], { encoding: 'utf8', windowsHide: true, timeout: 1500 })
     for (const line of out.split(/\r?\n/)) {
@@ -102,7 +118,7 @@ function regDefaultValue(key: string): string | null {
       if (m) return m[1].trim()
     }
   } catch {
-    // key không tồn tại hoặc máy không phải Windows — bỏ qua
+    // key không tồn tại — bỏ qua
   }
   return null
 }
@@ -115,13 +131,13 @@ function extractExeFromCommand(value: string): string | null {
   return bare ? bare[1] : null
 }
 
-// Cache kết quả 30 giây — tránh gọi reg.exe liên tục (trang Cài đặt + lúc khởi động trình duyệt)
+// Cache kết quả 30 giây — tránh gọi lại liên tục
 let cachedChromePath: string | null | undefined
 let cachedChromePathAt = 0
 
 /**
- * Tự tìm file chrome.exe ở mọi vị trí có thể: registry (kể cả cài vào thư mục tùy chỉnh),
- * thư mục mặc định, ổ đĩa khác, và PATH. Trả về đường dẫn đầu tiên tồn tại hoặc null.
+ * Tự tìm file Chrome ở mọi vị trí có thể (Windows/macOS/Linux).
+ * Trả về đường dẫn đầu tiên tồn tại hoặc null.
  */
 export function findChromeExecutable(): string | null {
   const now = Date.now()
@@ -130,48 +146,76 @@ export function findChromeExecutable(): string | null {
   }
   let found: string | null = null
 
-  // 1) Registry — bắt được cả Chrome cài vào thư mục tùy chỉnh (có đăng ký lúc cài)
-  for (const key of CHROME_REG_KEYS) {
-    const raw = regDefaultValue(key)
-    if (!raw) continue
-    const p = key.includes('StartMenuInternet') ? extractExeFromCommand(raw) : raw
-    if (p && existsSync(p)) {
-      found = p
-      break
-    }
-  }
-
-  // 2) Thư mục mặc định (Program Files / (x86) / LocalAppData) + ổ đĩa khác
-  if (!found) {
-    for (const env of ['ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'] as const) {
-      const base = process.env[env]
-      if (!base) continue
-      const p = join(base, 'Google/Chrome/Application/chrome.exe')
-      if (existsSync(p)) {
+  if (IS_WIN) {
+    // 1) Windows: Registry — bắt được cả Chrome cài vào thư mục tùy chỉnh
+    for (const key of CHROME_REG_KEYS) {
+      const raw = regDefaultValue(key)
+      if (!raw) continue
+      const p = key.includes('StartMenuInternet') ? extractExeFromCommand(raw) : raw
+      if (p && existsSync(p)) {
         found = p
         break
       }
     }
-  }
-  if (!found) {
-    const driveCandidates: string[] = []
-    for (const drive of 'CDEFGHIJKLMNOPQRSTUVWXYZ') {
-      const d = `${drive}:\\`
-      if (!existsSync(d)) continue
-      for (const rel of CHROME_DRIVE_RELATIVES) driveCandidates.push(join(d, rel))
+    // 2) Windows: Thư mục mặc định (Program Files / (x86) / LocalAppData) + ổ đĩa khác
+    if (!found) {
+      for (const env of ['ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'] as const) {
+        const base = process.env[env]
+        if (!base) continue
+        const p = join(base, 'Google/Chrome/Application/chrome.exe')
+        if (existsSync(p)) {
+          found = p
+          break
+        }
+      }
     }
-    found = firstExisting(driveCandidates)
-  }
-
-  // 3) PATH (trường hợp Chrome được đưa vào PATH của hệ thống)
-  if (!found) {
-    try {
-      const out = execFileSync('where', ['chrome.exe'], { encoding: 'utf8', windowsHide: true, timeout: 1500 })
-      const first = out.split(/\r?\n/)[0]?.trim()
-      if (first && existsSync(first)) found = first
-    } catch {
-      // không có trong PATH
+    if (!found) {
+      const driveCandidates: string[] = []
+      for (const drive of 'CDEFGHIJKLMNOPQRSTUVWXYZ') {
+        const d = `${drive}:\\`
+        if (!existsSync(d)) continue
+        for (const rel of CHROME_DRIVE_RELATIVES) driveCandidates.push(join(d, rel))
+      }
+      found = firstExisting(driveCandidates)
     }
+    // 3) Windows: PATH
+    if (!found) {
+      try {
+        const out = execFileSync('where', ['chrome.exe'], { encoding: 'utf8', windowsHide: true, timeout: 1500 })
+        const first = out.split(/\r?\n/)[0]?.trim()
+        if (first && existsSync(first)) found = first
+      } catch {
+        // không có trong PATH
+      }
+    }
+  } else if (IS_MAC) {
+    // macOS: Ưu tiên ~/Applications, rồi /Applications, rồi PATH
+    const macCandidates = [
+      join(homedir(), 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome'
+    ]
+    found = firstExisting(macCandidates)
+    // PATH (Chrome Homebrew)
+    if (!found) {
+      try {
+        const out = execFileSync('which', ['google-chrome'], { encoding: 'utf8', timeout: 1500 })
+        const first = out.split('\n')[0]?.trim()
+        if (first && existsSync(first)) found = first
+      } catch {
+        // không có trong PATH
+      }
+    }
+  } else if (IS_LINUX) {
+    // Linux: các vị trí phổ biến trên Ubuntu/Debian/Fedora/Arch
+    const linuxCandidates = [
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/google-chrome',
+      '/usr/bin/chromium-browser',
+      '/usr/bin/chromium',
+      '/snap/bin/chromium',
+      '/opt/google/chrome/chrome'
+    ]
+    found = firstExisting(linuxCandidates)
   }
 
   cachedChromePath = found
@@ -196,7 +240,11 @@ function chromiumRevisions(): { chromium: string; headless: string } {
 
 /** Thư mục cache của Playwright (có thể đổi bằng biến môi trường PLAYWRIGHT_BROWSERS_PATH). */
 function browsersPath(): string {
-  return process.env['PLAYWRIGHT_BROWSERS_PATH'] || join(process.env['LOCALAPPDATA'] || homedir(), 'ms-playwright')
+  if (process.env['PLAYWRIGHT_BROWSERS_PATH']) return process.env['PLAYWRIGHT_BROWSERS_PATH']
+  if (IS_WIN) return join(process.env['LOCALAPPDATA'] || homedir(), 'ms-playwright')
+  if (IS_MAC) return join(homedir(), 'Library/Caches/ms-playwright')
+  // Linux: dùng XDG_CACHE_HOME hoặc ~/.cache
+  return join(process.env['XDG_CACHE_HOME'] || join(homedir(), '.cache'), 'ms-playwright')
 }
 
 /** Trạng thái hiện tại của môi trường trình duyệt. */
@@ -215,7 +263,7 @@ export function getBrowserStatus(): BrowserStatus {
   return {
     chrome: Boolean(chromePath),
     chromePath,
-    edge: findSystemBrowser(EDGE_CANDIDATES),
+    edge: findSystemBrowser(),
     bundledReady,
     bundledRevision: revs.chromium || null
   }
