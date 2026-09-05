@@ -8,6 +8,7 @@ import { uid } from './utils'
 
 interface DB {
   accounts: Account[]
+  deletedAccounts: Account[]
   proxies: ProxyInfo[]
   logs: LogEntry[]
   settings: Settings
@@ -34,7 +35,7 @@ export function onStoreChange(fn: ChangeListener): () => void {
 }
 
 function defaultDB(): DB {
-  return { accounts: [], proxies: [], logs: [], settings: { ...DEFAULT_SETTINGS }, jobs: [], folders: [] }
+  return { accounts: [], deletedAccounts: [], proxies: [], logs: [], settings: { ...DEFAULT_SETTINGS }, jobs: [], folders: [] }
 }
 
 export function initStore(): void {
@@ -66,6 +67,8 @@ export function initStore(): void {
         name: /^Acc\s+\d+$/.test(a.name) && a.uid ? a.uid : a.name,
         folderId: a.folderId ?? null
       }))
+      // Đảm bảo deletedAccounts tồn tại (file cũ chưa có)
+      if (!db.deletedAccounts) db.deletedAccounts = []
     } catch {
       db = defaultDB()
     }
@@ -113,9 +116,55 @@ export function getAccount(id: string): Account | undefined {
   return getDB().accounts.find((a) => a.id === id)
 }
 
+/** Đánh giá "giá trị" của acc: càng có nhiều thông tin → điểm cao hơn. Dùng để ưu tiên giữ acc tốt hơn khi trùng UID. */
+export function scoreAccount(a: Account): number {
+  let s = 0
+  if (a.cookies?.length) s += 10
+  if (a.fbPassword) s += 8
+  if (a.twoFaSecret) s += 6
+  if (a.email) s += 5
+  if (a.emailPassword) s += 3
+  if (a.token) s += 4
+  if (a.status === 'live') s += 7
+  if (a.fbName) s += 2
+  if (a.friends && a.friends > 0) s += 2
+  return s
+}
+
 export function addAccounts(list: Account[]): void {
-  getDB().accounts.push(...list)
-  save()
+  const db = getDB()
+  // Thêm acc mới,但如果 UID đã tồn tại → so sánh "giá trị" để giữ acc tốt hơn
+  const existingByUid = new Map<string, number>() // uid → index trong db.accounts
+  db.accounts.forEach((a, i) => { if (a.uid) existingByUid.set(a.uid, i) })
+  let added = 0
+  let updated = 0
+  for (const acc of list) {
+    if (!acc.uid) {
+      // Acc chưa có UID → thêm mới
+      db.accounts.push(acc)
+      added++
+      continue
+    }
+    const existIdx = existingByUid.get(acc.uid)
+    if (existIdx === undefined) {
+      // UID chưa tồn tại → thêm mới
+      db.accounts.push(acc)
+      existingByUid.set(acc.uid, db.accounts.length - 1)
+      added++
+    } else {
+      // UID đã tồn tại → so sánh điểm, giữ acc nào nhiều thông tin hơn
+      const existing = db.accounts[existIdx]
+      if (scoreAccount(acc) > scoreAccount(existing)) {
+        db.accounts[existIdx] = acc
+        updated++
+      }
+      // Nếu acc mới kém hơn hoặc bằng → bỏ qua (giữ acc cũ)
+    }
+  }
+  if (added > 0 || updated > 0) save()
+  if (updated > 0) {
+    addLog('info', `Import: thêm ${added} acc mới, cập nhật ${updated} acc trùng UID (giữ acc tốt hơn)`)
+  }
 }
 
 export function upsertAccount(acc: Account): void {
@@ -129,6 +178,45 @@ export function upsertAccount(acc: Account): void {
 export function removeAccounts(ids: string[]): void {
   const dbRef = getDB()
   dbRef.accounts = dbRef.accounts.filter((a) => !ids.includes(a.id))
+  save()
+}
+
+// ---------- Trash ----------
+
+export function listDeletedAccounts(): Account[] {
+  return getDB().deletedAccounts
+}
+
+/** Chuyển tài khoản vào thùng rác (xóa mềm). */
+export function moveToTrash(ids: string[]): void {
+  const dbRef = getDB()
+  const toMove = dbRef.accounts.filter((a) => ids.includes(a.id))
+  if (toMove.length === 0) return
+  dbRef.accounts = dbRef.accounts.filter((a) => !ids.includes(a.id))
+  dbRef.deletedAccounts.push(...toMove)
+  save()
+}
+
+/** Khôi phục tài khoản từ thùng rác về lại danh sách chính. */
+export function restoreFromTrash(ids: string[]): void {
+  const dbRef = getDB()
+  const toRestore = dbRef.deletedAccounts.filter((a) => ids.includes(a.id))
+  if (toRestore.length === 0) return
+  dbRef.deletedAccounts = dbRef.deletedAccounts.filter((a) => !ids.includes(a.id))
+  dbRef.accounts.push(...toRestore)
+  save()
+}
+
+/** Xóa vĩnh viễn các tài khoản trong thùng rác. */
+export function permanentDelete(ids: string[]): void {
+  const dbRef = getDB()
+  dbRef.deletedAccounts = dbRef.deletedAccounts.filter((a) => !ids.includes(a.id))
+  save()
+}
+
+/** Xóa hết thùng rác. */
+export function emptyTrash(): void {
+  getDB().deletedAccounts = []
   save()
 }
 
@@ -226,7 +314,9 @@ export function clearLogs(): void {
 // ---------- Settings ----------
 
 export function getSettings(): Settings {
-  return getDB().settings
+  // Merge với DEFAULT_SETTINGS để đảm bảo field mới luôn có giá trị mặc định
+  // (file dữ liệu cũ chưa có browserGap, browserAutoArrange...)
+  return { ...DEFAULT_SETTINGS, ...getDB().settings }
 }
 
 export function updateSettings(patch: Partial<Settings>): Settings {

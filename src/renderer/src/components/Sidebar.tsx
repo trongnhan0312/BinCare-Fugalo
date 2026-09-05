@@ -1,11 +1,12 @@
 import { useState } from 'react'
-import { LayoutDashboard, ScrollText, Settings, Globe, Users, Play, X } from 'lucide-react'
+import { LayoutDashboard, ScrollText, Settings, Globe, Users, Play, Trash2, X } from 'lucide-react'
 import { useApp } from '../store'
 import type { PageKey } from '../utils'
 
 const NAV: Array<{ key: PageKey; label: string; icon: typeof Users }> = [
   { key: 'dashboard', label: 'Tổng quan', icon: LayoutDashboard },
   { key: 'accounts', label: 'Tài khoản', icon: Users },
+  { key: 'trash', label: 'Thùng rác', icon: Trash2 },
   { key: 'proxies', label: 'Proxy', icon: Globe },
   { key: 'longsession', label: 'Long Session', icon: Play },
   { key: 'logs', label: 'Nhật ký', icon: ScrollText },
@@ -19,6 +20,7 @@ interface SidebarProps {
 
 export function Sidebar({ page, onNavigate }: SidebarProps): JSX.Element {
   const accounts = useApp((s) => s.accounts)
+  const deletedAccounts = useApp((s) => s.deletedAccounts)
   const liveCount = accounts.filter((a) => a.status === 'live').length
   const total = accounts.length
 
@@ -45,6 +47,11 @@ export function Sidebar({ page, onNavigate }: SidebarProps): JSX.Element {
             >
               <Icon size={17} strokeWidth={2} />
               {item.label}
+              {item.key === 'trash' && deletedAccounts.length > 0 && (
+                <span style={{ marginLeft: 'auto', background: 'var(--danger, #e55)', color: '#fff', borderRadius: 10, padding: '1px 7px', fontSize: 11, fontWeight: 600 }}>
+                  {deletedAccounts.length}
+                </span>
+              )}
             </div>
           )
         })}

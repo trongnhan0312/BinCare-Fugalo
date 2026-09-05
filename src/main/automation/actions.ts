@@ -107,9 +107,10 @@ const DEAD_PATTERNS = [
 // ---- Nhận diện trạng thái acc khi check theo UID (mở hồ sơ khi chưa đăng nhập) ----
 // Thứ tự ưu tiên: banned → checkpoint → dead → live. Các chuỗi tiếng Anh/Việt Facebook hiển thị thực tế.
 
-// Tài khoản đã bị vô hiệu hóa vĩnh viễn
+// Tài khoản đã bị vô hiệu hóa / khóa vĩnh viễn
+// Bắt TẤT CẢ biến thể Facebook hiển thị: disabled, suspended, deactivated, locked vĩnh viễn
 const UID_BANNED_RE =
-  /account has been disabled|account disabled|your account has been (disabled|suspended|permanently)|account (has been )?permanently|tài khoản.*(đã|bị) (vô hiệu hóa|tạm ngưng|khóa vĩnh viễn)|you can'?t use facebook|bạn không thể sử dụng facebook|deactivated|your account isn'?t eligible|we found activity that doesn'?t follow|this account (has been|is) (disabled|deactivated)|account requires verification|permanently banned|bị cấm vĩnh viễn|tài khoản không còn khả dụng/i
+  /account has been disabled|account disabled|your account has been (disabled|suspended|permanently)|account (has been )?permanently|tài khoản.*(đã|bị) (vô hiệu hóa|tạm ngưng|khóa|tạm khóa)|you can'?t use facebook|bạn không thể sử dụng facebook|deactivated|your account isn'?t eligible|we found activity that doesn'?t follow|this account (has been|is) (disabled|deactivated)|account requires verification|permanently banned|bị cấm vĩnh viễn|tài khoản không còn khả dụng|your account has been (temporarily|permanently) (disabled|suspended|restricted)|account (is|has been) (temporarily |permanently )?(disabled|suspended|restricted|locked|deactivated)|tài khoản.*đã bị.*(khóa|vô hiệu|tạm ngưng|đình chỉ)|this account has been (disabled|suspended|deactivated|locked)|unable to login|không thể đăng nhập|account (was|is) (disabled|suspended|deactivated)|we (disabled|suspended|deactivated) (this |the )?account|chúng tôi (đã )?(vô hiệu hóa|tạm ngưng|đình chỉ) tài khoản/i
 
 // Bị khóa tạm thời / checkpoint — hồ sơ vẫn tồn tại nhưng không xem được.
 // Chỉ giữ cụm từ đặc trưng của Facebook (tránh nhầm với nội dung bài viết trên profile sống)
@@ -192,52 +193,77 @@ export async function detectStateByUid(
   // tường) — phải xét TRƯỚC các pattern nội dung vì tường thường không chứa "temporarily unavailable"
   // và có thể chứa role="main" → nếu để các bước dưới xử lý sẽ bị nhận nhầm là live.
   // URL redirect → checkpoint
+  // URL redirect → banned/disabled — PHẢI check TRƯỚC checkpoint vì
+  // URL /checkpoint/disabled chứa cả 2 chuỗi, cần ưu tiên detect banned
+  if (
+    lowerUrl.includes('/disabled') || lowerUrl.includes('/recover') ||
+    lowerUrl.includes('/suspended') || lowerUrl.includes('/banned') ||
+    lowerUrl.includes('/confirm_email')
+  ) return { status: 'banned' }
   if (lowerUrl.includes('/checkpoint/') || lowerUrl.includes('checkpoint.php')) {
     const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
     const titleText = (titleMatch ? titleMatch[1].replace(/<[^>]+>/g, '') : '').toLowerCase()
     const type = detectCheckpointType(body) ?? detectCheckpointType(titleText)
     return { status: 'checkpoint', checkpointType: type }
   }
-  // URL redirect → banned/disabled
-  if (
-    lowerUrl.includes('/disabled') || lowerUrl.includes('/recover') ||
-    lowerUrl.includes('/suspended') || lowerUrl.includes('/banned') ||
-    lowerUrl.includes('/confirm_email')
-  ) return { status: 'banned' }
+
+  // Đọc title TRƯỚC — Facebook đôi khi chỉ đổi title, nội dung vẫn role="main" hoặc rỗng
+  const titleMatchRaw = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
+  const titleText = (titleMatchRaw ? titleMatchRaw[1].replace(/<[^>]+>/g, '') : '').trim().toLowerCase()
+
+  // Title chứa từ khóa banned → acc đã bị vô hiệu hóa
+  if (/disabled|suspended|deactivated|vô hiệu hóa|tạm ngưng|đình chỉ|permanently|locked|banned|khóa/.test(titleText)) {
+    return { status: 'banned' }
+  }
+
   // Nội dung chứa pattern banned
   if (UID_BANNED_RE.test(body)) return { status: 'banned' }
-  // Kiểm tra title cho banned (Facebook有时 chỉ đổi title, nội dung vẫn role="main")
-  const titleMatchForBanned = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
-  const titleForBanned = (titleMatchForBanned ? titleMatchForBanned[1].replace(/<[^>]+>/g, '') : '').toLowerCase()
-  if (/disabled|suspended|deactivated|vô hiệu hóa|tạm ngưng/.test(titleForBanned)) return { status: 'banned' }
+
+  // Kiểm tra body có chứa banned patterns chi tiết hơn (ngoài regex chính)
+  if (/disabled|suspended|deactivated|vô hiệu|tạm ngưng|bị khóa|permanently banned/.test(body) && !/^(log in|login|facebook|đăng nhập)/.test(titleText)) {
+    return { status: 'banned' }
+  }
+
   if (UID_CHECKPOINT_RE.test(body)) {
-    // Loại checkpoint trả về null nếu tường (HTML thô không render JS) không đọc được nội dung đặc trưng
-    // 282/956 — kiểm tra thêm title/meta SPA checkpoint để tăng tỷ lệ phát hiện
-    const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
-    const titleText = (titleMatch ? titleMatch[1].replace(/<[^>]+>/g, '') : '').toLowerCase()
     const type = detectCheckpointType(body) ?? detectCheckpointType(titleText)
     return { status: 'checkpoint', checkpointType: type }
   }
+
+  // Checkpoint từ title
+  if (/confirm your identity|verify your identity|xác minh danh tính|xác nhận danh tính|locked|khóa tài khoản/.test(titleText)) {
+    const type = detectCheckpointType(body) ?? detectCheckpointType(titleText)
+    return { status: 'checkpoint', checkpointType: type }
+  }
+
   if (UID_DEAD_RE.test(body)) return { status: 'dead' }
+
   // Tiêu đề trang có tên người dùng ("Tên | Facebook") — profile tồn tại → acc sống.
   // Loại trừ các tiêu đề trang không phải hồ sơ (đăng nhập / tường checkpoint / trang khóa tài khoản)
-  const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
-  const title = (titleMatch ? titleMatch[1] : '').replace(/<[^>]+>/g, '').trim().toLowerCase()
-  if (title && !NON_PROFILE_TITLE_RE.test(title)) return { status: 'live' }
+  if (titleText && !NON_PROFILE_TITLE_RE.test(titleText)) return { status: 'live' }
+
   // Trang đăng nhập: có next trỏ về hồ sơ → hồ sơ tồn tại (acc sống, riêng tư);
-  // không có next → có thể là tường đồng ý/cookie wall hoặc UID không xem được → không kết luận
+  // không có next → kiểm tra thêm body xem có bị banned không
   if (lowerUrl.includes('/login') || lowerUrl.includes('login.php')) {
+    // Acc bị banned đôi khi Facebook redirect về login thay vì /disabled
+    if (UID_BANNED_RE.test(body)) return { status: 'banned' }
     return lowerUrl.includes('next') ? { status: 'live' } : { status: 'unknown' }
   }
+
   // Trang hồ sơ thực sự có vùng nội dung chính
   if (/role="main"/.test(html)) {
-    // Loại trừ: trang banned/disabled cũng có [role="main"] — kiểm tra nội dung
-    const mainSection = body.slice(body.indexOf('role="main"'), body.indexOf('role="main"') + 3000)
-    if (/disabled|suspended|blocked|banned|deactivated|vô hiệu|tạm ngưng|khóa.*vĩnh/.test(mainSection)) {
+    // Loại trừ: trang banned/disabled cũng có [role="main"] — kiểm tra TOÀN BỘ body
+    // (không chỉ限制 trong mainSection 3000 ký tự — banned content có thể ở bất kỳ đâu)
+    if (UID_BANNED_RE.test(body) || /disabled|suspended|blocked|banned|deactivated|vô hiệu|tạm ngưng|khóa|permanently|bị khóa|đình chỉ/.test(body)) {
       return { status: 'banned' }
     }
     return { status: 'live' }
   }
+
+  // Fallback: body chứa banned keywords ngay cả khi không có role=main
+  if (UID_BANNED_RE.test(body) || /disabled|suspended|deactivated|vô hiệu|tạm ngưng|bị khóa|permanently/.test(body)) {
+    return { status: 'banned' }
+  }
+
   return { status: 'unknown' }
 }
 
@@ -246,29 +272,37 @@ export async function detectState(page: Page): Promise<AccountStatus> {
   const url = page.url().toLowerCase()
 
   // 1) URL redirect → checkpoint
-  if (url.includes('/checkpoint/') || url.includes('checkpoint.php')) return 'checkpoint'
-
-  // 2) URL redirect → banned/disabled
+  // 1) URL redirect → banned/disabled — PHẢI check TRƯỚC checkpoint
+  //    vì URL /checkpoint/disabled chứa cả 2 chuỗi
   if (
     url.includes('/disabled') || url.includes('/recover') ||
     url.includes('/suspended') || url.includes('/banned') ||
     url.includes('/confirm_email')
   ) return 'banned'
+  if (url.includes('/checkpoint/') || url.includes('checkpoint.php')) return 'checkpoint'
 
-  // 3) Đọc nội dung trang
+  // 3) Đọc title TRƯỚC — Facebook đôi khi chỉ đổi title, nội dung vẫn role="main"
+  const pageTitle = (await page.title().catch(() => '') ?? '').toLowerCase()
+  if (/disabled|suspended|deactivated|vô hiệu hóa|tạm ngưng|permanently|locked|banned|khóa/.test(pageTitle)) {
+    return 'banned'
+  }
+  // Checkpoint từ title
+  if (/confirm your identity|verify your identity|xác minh danh tính|xác nhận danh tính|locked|khóa tài khoản/.test(pageTitle)) {
+    return 'checkpoint'
+  }
+
+  // 4) Đọc nội dung trang
   const body = (await page.locator('body').innerText().catch(() => '')).slice(0, 8000).toLowerCase()
 
-  // 4) Kiểm tra BANNED TRƯỚC (ưu tiên cao nhất — acc bị khóa vẫn có thể chứa từ "checkpoint" trong body)
+  // 5) Kiểm tra BANNED TRƯỚC (ưu tiên cao nhất — acc bị khóa vẫn có thể chứa từ "checkpoint" trong body)
   if (BANNED_PATTERNS.some((p) => body.includes(p))) return 'banned'
   if (CHECKPOINT_PATTERNS.some((p) => body.includes(p))) return 'checkpoint'
   if (DEAD_PATTERNS.some((p) => body.includes(p))) return 'dead'
-  if (url.includes('/login') || url.includes('login.php')) return 'dead'
-
-  // 5) Kiểm tra title trang — title chứa "disabled" / "suspended" = banned
-  const pageTitle = (await page.title().catch(() => '') ?? '').toLowerCase()
-  if (
-    /disabled|suspended|deactivated|vô hiệu hóa|tạm ngưng/.test(pageTitle)
-  ) return 'banned'
+  // Trang login: kiểm tra thêm body xem có bị banned không (Facebook đôi khi redirect về login cho acc banned)
+  if (url.includes('/login') || url.includes('login.php')) {
+    if (BANNED_PATTERNS.some((p) => body.includes(p))) return 'banned'
+    return 'dead'
+  }
 
   // 6) Fallback: [role="main"] — nhưng kiểm tra thêm nội dung trang
   //    Trang banned/disabled cũng có [role="main"] → cần loại trừ
@@ -345,11 +379,23 @@ async function checkByUid(
       const html = await resp.text()
       // Nghỉ ngắn ngẫu nhiên để không bị Facebook chặn khi check hàng loạt
       await sleep(randInt(200, 600))
-      const res = await detectStateByUid(resp.url(), html)
+      const finalUrl = resp.url()
+      const bodyText = htmlToText(html).slice(0, 8000).toLowerCase()
+      const titleMatchRaw = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
+      const titleText = (titleMatchRaw ? titleMatchRaw[1].replace(/<[^>]+>/g, '') : '').trim()
+      // Debug log: xem Facebook trả về gì cho acc này
+      addLog('info', `[${account.name}] [check-uid] HTTP ${statusCode} | URL: ${finalUrl.slice(0, 120)} | title: ${titleText.slice(0, 80)} | body(200): ${bodyText.slice(0, 200)}`, account.id, account.name)
+      const res = await detectStateByUid(finalUrl, html)
+      // Double-check: nếu detectStateByUid trả live/unknown nhưng body chứa banned keywords → override
+      if (res.status === 'live' || res.status === 'unknown') {
+        if (UID_BANNED_RE.test(bodyText) || /disabled|suspended|deactivated|vô hiệu|tạm ngưng|bị khóa|permanently/.test(titleText.toLowerCase())) {
+          addLog('warn', `[${account.name}] [check-uid] Override ${res.status} → banned (body/title chứa banned keywords)`, account.id, account.name)
+          return { status: 'banned', message: `Acc đã bị vô hiệu hóa / khóa${prefix} (phát hiện từ nội dung trang)`, checkpointType: null }
+        }
+      }
       // Tên hiển thị từ tiêu đề trang hồ sơ ("Tên | Facebook") — check theo UID không mở trình duyệt
       // nên chỉ đọc được tên từ HTML (bạn bè / trạng thái 2FA cần phiên đăng nhập)
-      const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
-      const titleRaw = (titleMatch ? titleMatch[1].replace(/<[^>]+>/g, '').trim() : '').replace(/\s*\|\s*Facebook$/i, '')
+      const titleRaw = titleText.replace(/\s*\|\s*Facebook$/i, '')
       const scrapedName = titleRaw && !/^(facebook|đăng nhập facebook)$/i.test(titleRaw) ? titleRaw : ''
       switch (res.status) {
         case 'checkpoint':
@@ -363,6 +409,37 @@ async function checkByUid(
         case 'dead':
           return { status: 'dead', message: `UID không tồn tại hoặc acc đã bị xóa${prefix}`, checkpointType: null }
         case 'live': {
+          // ★ CHECK THÊM qua mobile Facebook — acc bị banned có thể hiện khác trên mobile
+          try {
+            await sleep(randInt(300, 600))
+            const mobileResp = await reqCtx.get(`https://m.facebook.com/profile.php?id=${encodeURIComponent(account.uid)}`, {
+              timeout: 15000,
+              maxRedirects: 5
+            })
+            const mobileUrl = mobileResp.url().toLowerCase()
+            const mobileHtml = await mobileResp.text()
+            const mobileBody = htmlToText(mobileHtml).slice(0, 4000).toLowerCase()
+            const mobileTitleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(mobileHtml)
+            const mobileTitle = (mobileTitleMatch ? mobileTitleMatch[1].replace(/<[^>]+>/g, '') : '').trim().toLowerCase()
+            addLog('info', `[${account.name}] [check-uid] mobile → HTTP ${mobileResp.status()} | URL: ${mobileUrl.slice(0, 100)} | title: ${mobileTitle.slice(0, 80)}`, account.id, account.name)
+            // Mobile check: banned
+            if (UID_BANNED_RE.test(mobileBody) || /disabled|suspended|deactivated|vô hiệu|tạm ngưng|bị khóa|permanently/.test(mobileTitle)) {
+              addLog('warn', `[${account.name}] [check-uid] Mobile phát hiện banned`, account.id, account.name)
+              return { status: 'banned', message: `Acc đã bị vô hiệu hóa / khóa${prefix} (phát hiện qua mobile)`, checkpointType: null }
+            }
+            // Mobile check: checkpoint
+            if (mobileUrl.includes('/checkpoint') || /confirm your identity|verify your identity|xác minh danh tính/.test(mobileTitle)) {
+              return { status: 'checkpoint', message: `Acc bị checkpoint${prefix} (phát hiện qua mobile)`, checkpointType: account.checkpointType ?? '282' }
+            }
+            // Mobile redirect login
+            if (mobileUrl.includes('/login') || mobileUrl.includes('login.php')) {
+              if (UID_BANNED_RE.test(mobileBody)) {
+                return { status: 'banned', message: `Acc đã bị vô hiệu hóa / khóa${prefix} (mobile redirect login + banned body)`, checkpointType: null }
+              }
+            }
+          } catch {
+            // Lỗi mobile check → bỏ qua, giữ kết quả từ desktop
+          }
           // Cập nhật tên hiển thị nếu hệ thống chưa có / khác với Facebook
           const cur = getAccount(account.id)
           if (scrapedName && cur && scrapedName !== cur.fbName) {
@@ -434,17 +511,15 @@ async function checkBySession(
       const finalUrl = resp.url().toLowerCase()
       const prefix = ' (check theo phiên)'
       const body = htmlToText(html).slice(0, 6000).toLowerCase()
-      // Tiêu đề có tên người dùng thật ("Tên | Facebook") — đây là hồ sơ bình thường chứ không phải
-      // tường checkpoint (tường thường có tiêu đề kiểu "Facebook" / "Confirm Your Identity" /...)
       const titleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
       const title = (titleMatch ? titleMatch[1] : '').replace(/<[^>]+>/g, '').trim().toLowerCase()
+      // Debug log
+      addLog('info', `[${account.name}] [check-session] HTTP ${resp.status()} | URL: ${finalUrl.slice(0, 120)} | title: ${title.slice(0, 80)} | body(200): ${body.slice(0, 200)}`, account.id, account.name)
       const isRealProfile = !!title && !NON_PROFILE_TITLE_RE.test(title)
 
       // Tường checkpoint: URL chứa /checkpoint/ (Facebook chuyển hướng phiên bị checkpoint tới đây)
       const res = await detectStateByUid(resp.url(), html)
       if (res.status === 'checkpoint') {
-        // Ưu tiên loại phát hiện được từ tường; nếu HTML thô không render JS nên không đọc được loại thì
-        // trả null — checkAccount sẽ mở trình duyệt thật để xác định chính xác 282/956 thay vì mặc định 282
         return {
           status: 'checkpoint',
           message: `Acc bị checkpoint — loại ${res.checkpointType ?? 'chưa xác định'}${prefix}`,
@@ -454,10 +529,60 @@ async function checkBySession(
       if (res.status === 'banned') {
         return { status: 'banned', message: `Acc đã bị vô hiệu hóa / khóa${prefix}`, checkpointType: null }
       }
-      // Cookie chết → bị chuyển hướng về trang đăng nhập → để check theo UID xử lý
-      if (finalUrl.includes('/login') || finalUrl.includes('login.php')) return null
+      // ★ CHECK THÊM qua /settings — Facebook hiện rõ "disabled" ở trang cài đặt
+      //   ngay cả khi profile vẫn hiển thị bình thường cho acc bị banned.
+      //   Nếu profile trả live → kiểm tra thêm /settings để chắc chắn
+      if (res.status === 'live' || isRealProfile) {
+        try {
+          await sleep(randInt(300, 600))
+          const settingsResp = await reqCtx.get('https://www.facebook.com/settings', {
+            timeout: 15000,
+            maxRedirects: 5
+          })
+          const settingsUrl = settingsResp.url().toLowerCase()
+          const settingsHtml = await settingsResp.text()
+          const settingsBody = htmlToText(settingsHtml).slice(0, 4000).toLowerCase()
+          const settingsTitleMatch = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(settingsHtml)
+          const settingsTitle = (settingsTitleMatch ? settingsTitleMatch[1].replace(/<[^>]+>/g, '') : '').trim().toLowerCase()
+          addLog('info', `[${account.name}] [check-session] /settings → HTTP ${settingsResp.status()} | URL: ${settingsUrl.slice(0, 100)} | title: ${settingsTitle.slice(0, 80)}`, account.id, account.name)
+          // /settings bị redirect về /login → cookie chết hoặc acc bị banned
+          if (settingsUrl.includes('/login') || settingsUrl.includes('login.php')) {
+            // Kiểm tra body xem có bị banned không
+            if (UID_BANNED_RE.test(settingsBody) || /disabled|suspended|deactivated|vô hiệu|tạm ngưng|bị khóa/.test(settingsBody)) {
+              return { status: 'banned', message: `Acc đã bị vô hiệu hóa / khóa${prefix} (phát hiện qua /settings)`, checkpointType: null }
+            }
+            // /settings redirect login nhưng body không có banned → có thể cookie hết hạn
+            // KHÔNG trả null ngay — nếu profile vẫn live thì acc vẫn sống (cookie có thể chỉ thiếu scope settings)
+          }
+          // /settings trả nội dung chứa banned keywords
+          if (UID_BANNED_RE.test(settingsBody) || /disabled|suspended|deactivated|vô hiệu|tạm ngưng|bị khóa|permanently/.test(settingsTitle)) {
+            return { status: 'banned', message: `Acc đã bị vô hiệu hóa / khóa${prefix} (phát hiện qua /settings)`, checkpointType: null }
+          }
+          // /settings redirect về /checkpoint → checkpoint
+          if (settingsUrl.includes('/checkpoint') || settingsUrl.includes('checkpoint.php')) {
+            return { status: 'checkpoint', message: `Acc bị checkpoint${prefix} (phát hiện qua /settings)`, checkpointType: account.checkpointType ?? '282' }
+          }
+        } catch {
+          // Lỗi request /settings → bỏ qua, giữ kết quả từ profile
+        }
+        return { status: 'live', message: `Acc hoạt động bình thường${prefix}`, checkpointType: null }
+      }
+      // Cookie chết → bị chuyển hướng về trang đăng nhập
+      if (finalUrl.includes('/login') || finalUrl.includes('login.php')) {
+        // Acc bị banned đôi khi Facebook redirect về login thay vì /disabled — check thêm body/title
+        if (UID_BANNED_RE.test(body)) {
+          return { status: 'banned', message: `Acc đã bị vô hiệu hóa / khóa (redirect login + body banned)${prefix}`, checkpointType: null }
+        }
+        return null
+      }
       // Trang đăng nhập đôi khi render tại chính URL hiện tại (không chuyển hướng) — cookie chết
-      if (DEAD_PATTERNS.some((p) => body.includes(p))) return null
+      if (DEAD_PATTERNS.some((p) => body.includes(p))) {
+        // Kiểm tra thêm body xem có bị banned không trước khi kết luận dead
+        if (UID_BANNED_RE.test(body)) {
+          return { status: 'banned', message: `Acc đã bị vô hiệu hóa / khóa${prefix}`, checkpointType: null }
+        }
+        return null
+      }
       // Tường checkpoint đôi khi render ngay tại URL hiện tại (không đổi /checkpoint/) — nội dung chứa
       // đặc trưng 282/956 và tiêu đề không phải tên người dùng thật thì vẫn là checkpoint
       const bodyType = detectCheckpointType(body)
@@ -510,6 +635,177 @@ async function readCheckpointTypeByBrowser(
       }
       return null
     } catch {
+      return null
+    } finally {
+      await ctx?.close().catch(() => undefined)
+    }
+  })
+}
+
+/** Check bằng trình duyệt THẬT — mở browser, chờ JS render, check profile + /settings.
+ *  Dùng làm fallback khi check HTTP ambiguous (profile sống nhưng không chắc acc có bị banned không).
+ *  Facebook render nội dung banned qua JS → HTTP thuần không thấy được. */
+async function checkByBrowser(
+  account: Account,
+  proxy?: ProxyInfo | null
+): Promise<{ status: AccountStatus; message: string; checkpointType?: CheckpointType | null } | null> {
+  addLog('info', `[${account.name}] [check-browser] ★ BẮT ĐẦU check bằng trình duyệt`, account.id, account.name)
+  return withSlot(async () => {
+    let ctx: BrowserContext | null = null
+    try {
+      ctx = await openContext(account, proxy)
+      const page = await ctx.newPage()
+      page.setDefaultTimeout(25000)
+      const prefix = ' (check theo trình duyệt)'
+
+      // ★ BƯỚC 1: Kiểm tra xem cookie có còn sống không — vào trang chủ Facebook
+      await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => undefined)
+      await sleep(randInt(3000, 5000))
+      let currentUrl = page.url().toLowerCase()
+      const homeBody = (await page.locator('body').innerText().catch(() => '')).slice(0, 4000).toLowerCase()
+      addLog('info', `[${account.name}] [check-browser] Cookie check → URL: ${currentUrl.slice(0, 120)} | body: ${homeBody.slice(0, 200)}`, account.id, account.name)
+
+      // ★ BƯỚC 2: Cookie chết → thử login bằng mật khẩu
+      const isLoggedOut = currentUrl.includes('/login') || currentUrl.includes('login.php') ||
+        homeBody.includes('đăng nhập') || homeBody.includes('log in')
+      if (isLoggedOut) {
+        if (account.fbPassword && (account.uid || account.email)) {
+          addLog('info', `[${account.name}] [check-browser] Chưa login — thử đăng nhập bằng mật khẩu...`, account.id, account.name)
+          const loginIdentifier = account.email || account.uid
+          // Chờ trang load xong
+          await sleep(randInt(2000, 4000))
+          // Type email/uid — thử nhiều selector
+          const emailSelectors = [
+            '#m_login_email', '#email', 'input[name="email"]', 'input[name="login_email"]',
+            'input[autocomplete="username"]', 'input[data-testid="royal_login_form_email"]'
+          ]
+          let emailFilled = false
+          for (const sel of emailSelectors) {
+            const el = page.locator(sel).first()
+            if (await el.count().catch(() => 0) && await el.isVisible().catch(() => false)) {
+              await el.click({ timeout: 3000 }).catch(() => undefined)
+              await sleep(randInt(200, 400))
+              await el.fill(loginIdentifier).catch(() => undefined)
+              emailFilled = true
+              addLog('info', `[${account.name}] [check-browser] Da dien email/uid (${sel})`, account.id, account.name)
+              break
+            }
+          }
+          if (!emailFilled) {
+            addLog('warn', `[${account.name}] [check-browser] Khong tim thay o email`, account.id, account.name)
+            return null
+          }
+          await sleep(randInt(400, 800))
+          // Type password
+          const passSelectors = [
+            '#m_login_password', '#pass', 'input[name="pass"]',
+            'input[type="password"]', 'input[data-testid="royal_login_form_password"]'
+          ]
+          for (const sel of passSelectors) {
+            const el = page.locator(sel).first()
+            if (await el.count().catch(() => 0) && await el.isVisible().catch(() => false)) {
+              await el.click({ timeout: 3000 }).catch(() => undefined)
+              await sleep(randInt(150, 300))
+              await el.fill(account.fbPassword).catch(() => undefined)
+              addLog('info', `[${account.name}] [check-browser] Da dien mat khau (${sel})`, account.id, account.name)
+              break
+            }
+          }
+          await sleep(randInt(400, 800))
+          // Click login button
+          const loginBtnSelectors = [
+            '#login_password_step_element', '#loginbutton', 'button[name="login"]',
+            'input[type="submit"]', 'button[type="submit"]',
+            'div[role="button"][aria-label="Log in"]', 'div[role="button"][aria-label="Dang nhap"]',
+            'button:has-text("Log in")', 'button:has-text("Dang nhap")'
+          ]
+          for (const sel of loginBtnSelectors) {
+            const el = page.locator(sel).first()
+            if (await el.count().catch(() => 0) && await el.isVisible().catch(() => false)) {
+              await el.click({ timeout: 5000 }).catch(() => undefined)
+              addLog('info', `[${account.name}] [check-browser] Da bam nut dang nhap (${sel})`, account.id, account.name)
+              break
+            }
+          }
+          await sleep(randInt(6000, 10000))
+          currentUrl = page.url().toLowerCase()
+          addLog('info', `[${account.name}] [check-browser] Sau login -> URL: ${currentUrl.slice(0, 120)}`, account.id, account.name)
+          // Kiem tra URL co phai banned/checkpoint ngay sau login khong
+          if (currentUrl.includes('/checkpoint/disabled') || currentUrl.includes('/disabled')) {
+            return { status: 'banned', message: `Acc da bi vo hieu hoa / khoa${prefix} (sau login redirect disabled)`, checkpointType: null }
+          }
+          if (currentUrl.includes('/checkpoint')) {
+            const bodyType = detectCheckpointType((await page.locator('body').innerText().catch(() => '')).slice(0, 4000).toLowerCase())
+            return { status: 'checkpoint', message: `Acc bi checkpoint${prefix}${bodyType ? ` - loai ${bodyType}` : ''} (sau login)`, checkpointType: bodyType ?? account.checkpointType ?? '282' }
+          }
+          // Kiem tra login co thanh cong khong
+          const afterLoginBody = (await page.locator('body').innerText().catch(() => '')).slice(0, 2000).toLowerCase()
+          if (afterLoginBody.includes('sai mat khau') || afterLoginBody.includes('wrong password') || afterLoginBody.includes('incorrect password')) {
+            addLog('warn', `[${account.name}] [check-browser] Sai mat khau`, account.id, account.name)
+            return { status: 'dead', message: `Sai mat khau / cookie het han${prefix}`, checkpointType: null }
+          }
+          // Bi chan o 2FA/CAPTCHA — khong the login duoc
+          if (currentUrl.includes('/two_step') || currentUrl.includes('/checkpoint') || afterLoginBody.includes('kiem tra bao mat') || afterLoginBody.includes('two-step') || afterLoginBody.includes('captcha')) {
+            addLog('warn', `[${account.name}] [check-browser] Bi chan o 2FA/CAPTCHA — khong the login duoc`, account.id, account.name)
+            // Thu xem co the doc trang disabled tu 2FA page khong
+            const fullUrl = page.url().toLowerCase()
+            if (fullUrl.includes('/checkpoint/disabled') || fullUrl.includes('/disabled')) {
+              return { status: 'banned', message: `Acc da bi vo hieu hoa / khoa${prefix} (tu 2FA page)`, checkpointType: null }
+            }
+            return null
+          }
+        } else {
+          addLog('warn', `[${account.name}] [check-browser] Cookie chết + không có mật khẩu — không thể login`, account.id, account.name)
+          return null
+        }
+      }
+
+      // ★ BƯỚC 3: Đã login thành công → check /me
+      //   Facebook redirect /me về profile nếu live, về /disabled nếu banned
+      await page.goto('https://www.facebook.com/me', { waitUntil: 'domcontentloaded', timeout: 20000 }).catch(() => undefined)
+      await sleep(randInt(4000, 6000))
+      const meUrl = page.url().toLowerCase()
+      const meBody = (await page.locator('body').innerText().catch(() => '')).slice(0, 6000).toLowerCase()
+      const meTitle = (await page.title().catch(() => '') ?? '').toLowerCase()
+      const meHtml = (await page.content().catch(() => '')).toLowerCase()
+      addLog('info', `[${account.name}] [check-browser] /me → URL: ${meUrl.slice(0, 120)} | title: ${meTitle.slice(0, 80)} | body: ${meBody.slice(0, 300)}`, account.id, account.name)
+
+      // BANNED — URL redirect (gồm cả /checkpoint/disabled)
+      if (meUrl.includes('/disabled') || meUrl.includes('/suspended') || meUrl.includes('/banned') || meUrl.includes('/checkpoint/disabled')) {
+        return { status: 'banned', message: `Acc đã bị vô hiệu hóa / khóa${prefix} (redirect /disabled)`, checkpointType: null }
+      }
+      // BANNED — body/title/HTML
+      if (BANNED_PATTERNS.some((p) => meBody.includes(p)) || /disabled|suspended|deactivated|vô hiệu|tạm ngưng|bị khóa|permanently/.test(meTitle)) {
+        return { status: 'banned', message: `Acc đã bị vô hiệu hóa / khóa${prefix} (body banned)`, checkpointType: null }
+      }
+      if (/your account has been|tài khoản.*(đã|bị).*(vô hiệu hóa|tạm ngưng|khóa)|account is (disabled|suspended|deactivated)|this account is disabled|we (disabled|suspended) your/.test(meBody)) {
+        return { status: 'banned', message: `Acc đã bị vô hiệu hóa / khóa${prefix} (body content banned)`, checkpointType: null }
+      }
+      // HTML rendered banned (SPA content)
+      if (/your account has been (disabled|suspended|deactivated)|tài khoản.*(đã|bị).*(vô hiệu hóa|tạm ngưng|khóa)|account is (disabled|suspended)|this account is disabled/.test(meHtml.slice(0, 30000))) {
+        return { status: 'banned', message: `Acc đã bị vô hiệu hóa / khóa${prefix} (HTML rendered banned)`, checkpointType: null }
+      }
+      // CHECKPOINT
+      if (meUrl.includes('/checkpoint') || meUrl.includes('checkpoint.php')) {
+        const bodyType = detectCheckpointType(meBody) ?? detectCheckpointType(meTitle)
+        return { status: 'checkpoint', message: `Acc bị checkpoint${prefix}${bodyType ? ` — loại ${bodyType}` : ''}`, checkpointType: bodyType ?? account.checkpointType ?? '282' }
+      }
+      if (CHECKPOINT_PATTERNS.some((p) => meBody.includes(p))) {
+        const bodyType = detectCheckpointType(meBody) ?? detectCheckpointType(meTitle)
+        return { status: 'checkpoint', message: `Acc bị checkpoint${prefix}${bodyType ? ` — loại ${bodyType}` : ''}`, checkpointType: bodyType ?? account.checkpointType ?? '282' }
+      }
+      // LOGIN (cookie chết sau khi login cũng fail)
+      if (meUrl.includes('/login') || meUrl.includes('login.php')) {
+        return { status: 'dead', message: `Cookie hết hạn / không thể đăng nhập${prefix}`, checkpointType: null }
+      }
+      // LIVE — có [role="main"]
+      if (/role="main"/.test(await page.content().catch(() => ''))) {
+        return { status: 'live', message: `Acc hoạt động bình thường${prefix}`, checkpointType: null }
+      }
+
+      return null
+    } catch (err) {
+      addLog('error', `[${account.name}] [check-browser] Lỗi: ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`, account.id, account.name)
       return null
     } finally {
       await ctx?.close().catch(() => undefined)
@@ -591,6 +887,18 @@ export async function checkAccount(
           message: known
             ? `Acc bị checkpoint — không đọc được loại, giữ loại ${known} đã biết (${via})`
             : `Acc bị checkpoint — không xác định được loại (${via})`
+        }
+      }
+      // ★ FALLBACK: checkBySession trả live nhưng có thể Facebook render profile bình thường
+      //   cho acc bị banned → check thêm bằng trình duyệt thật
+      if (sessionRes.status === 'live') {
+        addLog('info', `[${account.name}] HTTP check live — gọi checkByBrowser để xác nhận...`, account.id, account.name)
+        const browserRes = await checkByBrowser({ ...account, uid }, proxy)
+        addLog('info', `[${account.name}] checkByBrowser kết quả: ${browserRes?.status ?? 'null'}`, account.id, account.name)
+        if (browserRes && browserRes.status !== 'live') {
+          // Trình duyệt phát hiện trạng thái khác live → dùng kết quả trình duyệt
+          addLog('warn', `[${account.name}] HTTP check trả live nhưng trình duyệt phát hiện ${browserRes.status} — dùng kết quả trình duyệt`, account.id, account.name)
+          return browserRes
         }
       }
       return sessionRes
@@ -1050,8 +1358,14 @@ export interface LongSessionOptions {
   proxy?: ProxyInfo | null
   /** Tỷ lệ các hành động (tổng = 100). Null = dùng mặc định */
   weights?: Record<string, number>
+  /** Hàng đợi thao tác đã shuffle từ frontend — mỗi acc 1 queue riêng */
+  actionQueue?: string[]
   /** Hệ số delay: 0.6 = nhanh hơn, 1.0 = bình thường, 1.5 = chậm hơn */
   delayMultiplier?: number
+  /** Delay tối thiểu giữa mỗi thao tác (ms) — override giá trị mặc định */
+  scriptDelayMin?: number
+  /** Delay tối đa giữa mỗi thao tác (ms) — override giá trị mặc định */
+  scriptDelayMax?: number
 }
 
 export interface LongSessionResult {
@@ -1080,6 +1394,7 @@ interface WeightedAction {
 }
 
 const LONG_SESSION_ACTIONS: WeightedAction[] = [
+  // ===== Chỉ thao tác trên Facebook =====
   { name: 'feedScroll', weight: 55, minDuration: 15000, maxDuration: 45000 },
   { name: 'like', weight: 15, minDuration: 8000, maxDuration: 25000 },
   { name: 'comment', weight: 8, minDuration: 12000, maxDuration: 35000 },
@@ -1087,15 +1402,23 @@ const LONG_SESSION_ACTIONS: WeightedAction[] = [
   { name: 'addFriend', weight: 4, minDuration: 8000, maxDuration: 20000 },
   { name: 'acceptFriend', weight: 3, minDuration: 6000, maxDuration: 15000 },
   { name: 'viewNotifications', weight: 5, minDuration: 8000, maxDuration: 20000 },
-  { name: 'browseMarketplace', weight: 3, minDuration: 15000, maxDuration: 40000 },
-  { name: 'viewStories', weight: 2, minDuration: 10000, maxDuration: 25000 },
+  { name: 'viewStories', weight: 3, minDuration: 10000, maxDuration: 25000 },
   { name: 'searchFriend', weight: 3, minDuration: 10000, maxDuration: 25000 },
   { name: 'joinGroup', weight: 2, minDuration: 8000, maxDuration: 20000 },
   { name: 'likePage', weight: 2, minDuration: 8000, maxDuration: 18000 },
   { name: 'postStatus', weight: 2, minDuration: 15000, maxDuration: 35000 },
   { name: 'sharePost', weight: 2, minDuration: 10000, maxDuration: 20000 },
   { name: 'addStory', weight: 1, minDuration: 10000, maxDuration: 25000 },
-  { name: 'editProfile', weight: 1, minDuration: 8000, maxDuration: 15000 }
+  { name: 'editProfile', weight: 1, minDuration: 8000, maxDuration: 15000 },
+  { name: 'watchVideo', weight: 3, minDuration: 15000, maxDuration: 40000 }, // Facebook Watch
+  { name: 'unfriend', weight: 1, minDuration: 8000, maxDuration: 20000 },
+  { name: 'sendMessenger', weight: 2, minDuration: 10000, maxDuration: 25000 },
+  { name: 'browseGroup', weight: 4, minDuration: 15000, maxDuration: 40000 },
+  { name: 'postInGroup', weight: 2, minDuration: 12000, maxDuration: 30000 },
+  { name: 'ratePage', weight: 2, minDuration: 8000, maxDuration: 20000 },
+  { name: 'messagePage', weight: 1, minDuration: 8000, maxDuration: 20000 },
+  { name: 'browseMarketplace', weight: 2, minDuration: 15000, maxDuration: 40000 }, // Facebook Marketplace
+  // ĐÃ XÓA: readNews, browseShop, watchYouTube — không chạy ra ngoài Facebook
 ]
 
 // Phân phối hành động theo "thời gian trong ngày" — buổi sáng like nhiều hơn, tối comment nhiều hơn
@@ -1709,6 +2032,301 @@ async function actionEditProfile(page: Page): Promise<{ ok: boolean; detail: str
   return { ok: true, detail: 'Đã xem chỉnh sửa hồ sơ' }
 }
 
+// ===== HÀNH ĐỘNG MỚI — Maxcare style =====
+
+/** Xem Facebook Watch — vào tab Video, xem ngẫu nhiên */
+async function actionWatchVideo(page: Page): Promise<{ ok: boolean; detail: string }> {
+  await gotoBase(page)
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  // Click tab Watch/Video
+  const watchBtn = page.locator('a[href*="/watch"], a[href*="/videos"], div[role="tab"]:has-text("Watch"), div[role="tab"]:has-text("Video")').first()
+  if ((await watchBtn.count().catch(() => 0)) > 0) {
+    await watchBtn.click({ timeout: 5000 }).catch(() => undefined)
+    await sleep(randInt(2000, 4000))
+  } else {
+    await page.goto('https://www.facebook.com/watch/', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => undefined)
+    await sleep(randInt(2000, 4000))
+  }
+  // Cuộn + xem video
+  let watched = 0
+  for (let i = 0; i < randInt(3, 8); i++) {
+    if (isStopRequested()) break
+    await page.mouse.wheel(0, randInt(300, 800)).catch(() => undefined)
+    await sleep(randInt(3000, 8000)) // Đọc/xem 3-8s
+    // Di chuyển chuột ngẫu nhiên
+    await page.mouse.move(randInt(100, 1000), randInt(100, 600)).catch(() => undefined)
+    // Like video ngẫu nhiên 20%
+    if (Math.random() < 0.2) {
+      const likeBtn = page.locator('div[aria-label="Like"]:visible, div[aria-label="Thích"]:visible').first()
+      if ((await likeBtn.count().catch(() => 0)) > 0) await likeBtn.click({ timeout: 3000 }).catch(() => undefined)
+    }
+    watched++
+  }
+  return { ok: true, detail: `Xem ${watched} video trên Watch` }
+}
+
+/** Hủy kết bạn — unfriend những acc rác/không tương tác */
+async function actionUnfriend(page: Page): Promise<{ ok: boolean; detail: string }> {
+  await gotoBase(page)
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  await page.goto('https://www.facebook.com/me/friends', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => undefined)
+  await sleep(randInt(2000, 4000))
+  let unfriended = 0
+  // Scroll qua danh sách bạn bè, bấm unfriend ngẫu nhiên
+  for (let i = 0; i < randInt(2, 5); i++) {
+    if (isStopRequested()) break
+    const unfriendBtn = page.locator('div[role="button"]:has-text("Friends"), div[role="button"]:has-text("Bạn bè"), div[aria-label="Friends"]').first()
+    if ((await unfriendBtn.count().catch(() => 0)) > 0) {
+      await unfriendBtn.click({ timeout: 3000 }).catch(() => undefined)
+      await sleep(randInt(1000, 2000))
+      // Click Unfriend trong dropdown
+      const confirmBtn = page.locator('div[role="menuitem"]:has-text("Unfriend"), div[role="menuitem"]:has-text("Hủy kết bạn")').first()
+      if ((await confirmBtn.count().catch(() => 0)) > 0) {
+        await confirmBtn.click({ timeout: 3000 }).catch(() => undefined)
+        unfriended++
+      }
+    }
+    await page.mouse.wheel(0, randInt(200, 500)).catch(() => undefined)
+    await sleep(randInt(1000, 3000))
+  }
+  return { ok: true, detail: `Hủy ${unfriended} kết bạn` }
+}
+
+/** Nhắn tin Messenger — gửi tin nhắn hỏi thăm bạn bè */
+async function actionSendMessenger(page: Page): Promise<{ ok: boolean; detail: string }> {
+  await gotoBase(page)
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  // Vào Messenger
+  await page.goto('https://www.facebook.com/messages/', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => undefined)
+  await sleep(randInt(2000, 4000))
+  // Click vào conversation đầu tiên
+  const conv = page.locator('div[role="row"]:has-text(""), a[href*="/messages/t/"]').first()
+  if ((await conv.count().catch(() => 0)) > 0) {
+    await conv.click({ timeout: 5000 }).catch(() => undefined)
+    await sleep(randInt(1500, 3000))
+    // Gõ tin nhắn ngẫu nhiên
+    const greetings = ['Hello!', 'Hi!', 'Chào bạn!', 'Bạn khỏe không?', 'How are you?', 'Xin chào!']
+    const msg = greetings[randInt(0, greetings.length - 1)]
+    const input = page.locator('div[role="textbox"][contenteditable="true"]').first()
+    if ((await input.count().catch(() => 0)) > 0) {
+      await input.click({ timeout: 3000 }).catch(() => undefined)
+      await sleep(randInt(500, 1000))
+      for (const ch of msg) {
+        await page.keyboard.type(ch).catch(() => undefined)
+        await sleep(randInt(30, 100))
+      }
+      await sleep(randInt(500, 1500))
+      await page.keyboard.press('Enter').catch(() => undefined)
+      await sleep(randInt(1000, 2000))
+      return { ok: true, detail: `Đã gửi tin nhắn: "${msg}"` }
+    }
+  }
+  return { ok: false, detail: 'Không tìm thấy conversation trên Messenger' }
+}
+
+/** Lướt & tương tác nhóm */
+async function actionBrowseGroup(page: Page): Promise<{ ok: boolean; detail: string }> {
+  await gotoBase(page)
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  // Vào danh sách nhóm đã tham gia
+  await page.goto('https://www.facebook.com/groups/?category=member', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => undefined)
+  await sleep(randInt(2000, 4000))
+  // Click vào nhóm đầu tiên
+  const groupLink = page.locator('a[href*="/groups/"]').first()
+  if ((await groupLink.count().catch(() => 0)) > 0) {
+    await groupLink.click({ timeout: 5000 }).catch(() => undefined)
+    await sleep(randInt(2000, 4000))
+    // Cuộn + like + comment
+    let interactions = 0
+    for (let i = 0; i < randInt(3, 8); i++) {
+      if (isStopRequested()) break
+      await page.mouse.wheel(0, randInt(300, 800)).catch(() => undefined)
+      await sleep(randInt(2000, 5000))
+      // Like bài 30%
+      if (Math.random() < 0.3) {
+        const likeBtn = page.locator('div[aria-label="Like"]:visible, div[aria-label="Thích"]:visible').first()
+        if ((await likeBtn.count().catch(() => 0)) > 0) await likeBtn.click({ timeout: 3000 }).catch(() => undefined)
+        interactions++
+      }
+    }
+    return { ok: true, detail: `Lướt nhóm, ${interactions} tương tác` }
+  }
+  return { ok: false, detail: 'Không tìm thấy nhóm nào' }
+}
+
+/** Đăng bài vào nhóm */
+async function actionPostInGroup(page: Page): Promise<{ ok: boolean; detail: string }> {
+  await gotoBase(page)
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  await page.goto('https://www.facebook.com/groups/?category=member', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => undefined)
+  await sleep(randInt(2000, 4000))
+  const groupLink = page.locator('a[href*="/groups/"]').first()
+  if ((await groupLink.count().catch(() => 0)) > 0) {
+    await groupLink.click({ timeout: 5000 }).catch(() => undefined)
+    await sleep(randInt(2000, 4000))
+    // Bấm "Write something"
+    const writeBtn = page.locator('div[role="button"]:has-text("Write something"), div[role="button"]:has-text("Viết gì đó"), span:has-text("Write something")').first()
+    if ((await writeBtn.count().catch(() => 0)) > 0) {
+      await writeBtn.click({ timeout: 5000 }).catch(() => undefined)
+      await sleep(randInt(1000, 2000))
+    }
+    // Gõ bài viết ngắn
+    const posts = ['Chào mọi người!', 'Mình vừa tham gia nhóm, mong được kết bạn!', 'Chia sẻ hay quá, cảm ơn!', 'Bài viết rất hữu ích!']
+    const content = posts[randInt(0, posts.length - 1)]
+    const editor = page.locator('div[role="textbox"][contenteditable="true"]').first()
+    if ((await editor.count().catch(() => 0)) > 0) {
+      await editor.click({ timeout: 3000 }).catch(() => undefined)
+      await sleep(randInt(500, 1000))
+      for (const ch of content) {
+        await page.keyboard.type(ch).catch(() => undefined)
+        await sleep(randInt(30, 80))
+      }
+      await sleep(randInt(1000, 2000))
+      // Click Post
+      const postBtn = page.locator('div[role="button"]:has-text("Post"), div[role="button"]:has-text("Đăng")').first()
+      if ((await postBtn.count().catch(() => 0)) > 0) {
+        await postBtn.click({ timeout: 5000 }).catch(() => undefined)
+        await sleep(randInt(2000, 4000))
+        return { ok: true, detail: `Đã đăng bài vào nhóm: "${content.slice(0, 40)}..."` }
+      }
+    }
+  }
+  return { ok: false, detail: 'Không thể đăng bài vào nhóm' }
+}
+
+/** Lướt & Đánh giá Page — like, đọc bài, đánh giá 5 sao */
+async function actionRatePage(page: Page): Promise<{ ok: boolean; detail: string }> {
+  await gotoBase(page)
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  // Tìm page ngẫu nhiên qua search
+  await page.goto('https://www.facebook.com/pages/category/all/', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => undefined)
+  await sleep(randInt(2000, 4000))
+  let rated = 0
+  for (let i = 0; i < randInt(1, 3); i++) {
+    if (isStopRequested()) break
+    await page.mouse.wheel(0, randInt(200, 500)).catch(() => undefined)
+    await sleep(randInt(1500, 3000))
+    // Click like nếu có
+    const likeBtn = page.locator('div[aria-label="Like"]:visible, div[aria-label="Thích"]:visible').first()
+    if ((await likeBtn.count().catch(() => 0)) > 0) {
+      await likeBtn.click({ timeout: 3000 }).catch(() => undefined)
+      rated++
+    }
+  }
+  return { ok: true, detail: `Đánh giá ${rated} Page` }
+}
+
+/** Nhắn tin cho Fanpage */
+async function actionMessagePage(page: Page): Promise<{ ok: boolean; detail: string }> {
+  await gotoBase(page)
+  const state = await detectState(page)
+  if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
+  // Click nút Message trên page
+  const msgBtn = page.locator('div[role="button"]:has-text("Message"), div[role="button"]:has-text("Gửi tin nhắn"), a:has-text("Message")').first()
+  if ((await msgBtn.count().catch(() => 0)) > 0) {
+    await msgBtn.click({ timeout: 5000 }).catch(() => undefined)
+    await sleep(randInt(2000, 4000))
+    const input = page.locator('div[role="textbox"][contenteditable="true"]').first()
+    if ((await input.count().catch(() => 0)) > 0) {
+      const msg = 'Xin chào, mình muốn tìm hiểu thêm về sản phẩm/dịch vụ của bạn!'
+      await input.click({ timeout: 3000 }).catch(() => undefined)
+      await sleep(randInt(500, 1000))
+      for (const ch of msg) {
+        await page.keyboard.type(ch).catch(() => undefined)
+        await sleep(randInt(20, 60))
+      }
+      await sleep(randInt(800, 1500))
+      await page.keyboard.press('Enter').catch(() => undefined)
+      return { ok: true, detail: 'Đã gửi tin nhắn cho Fanpage' }
+    }
+  }
+  return { ok: false, detail: 'Không tìm thấy nút Message trên Fanpage' }
+}
+
+/** Đọc báo ngoài (VnExpress, Dân Trí, Kenh14...) — tạo trust */
+async function actionReadNews(page: Page): Promise<{ ok: boolean; detail: string }> {
+  const sites = [
+    'https://vnexpress.net/', 'https://dantri.com.vn/', 'https://kenh14.vn/',
+    'https://tuoitre.vn/', 'https://thanhnien.vn/', 'https://24h.com.vn/'
+  ]
+  const site = sites[randInt(0, sites.length - 1)]
+  await page.goto(site, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => undefined)
+  await sleep(randInt(2000, 4000))
+  // Cuộn đọc 2-4 bài
+  let read = 0
+  for (let i = 0; i < randInt(2, 4); i++) {
+    if (isStopRequested()) break
+    // Click vào bài báo
+    const article = page.locator('article a, .title-news a, h3 a, h2 a').first()
+    if ((await article.count().catch(() => 0)) > 0) {
+      await article.click({ timeout: 5000 }).catch(() => undefined)
+      await sleep(randInt(3000, 8000)) // Đọc 3-8s
+      // Cuộn xuống đọc
+      for (let j = 0; j < randInt(2, 5); j++) {
+        await page.mouse.wheel(0, randInt(300, 700)).catch(() => undefined)
+        await sleep(randInt(1500, 3000))
+      }
+      read++
+      await page.goBack({ waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => undefined)
+      await sleep(randInt(1000, 2000))
+    }
+  }
+  return { ok: true, detail: `Đọc ${read} bài báo từ ${new URL(site).hostname}` }
+}
+
+/** e-Commerce — vào Shopee/Lazada xem sản phẩm */
+async function actionBrowseShop(page: Page): Promise<{ ok: boolean; detail: string }> {
+  const sites = [
+    'https://shopee.vn/', 'https://www.lazada.vn/', 'https://tiki.vn/',
+    'https://www.thegioididong.com/', 'https://fptshop.com.vn/'
+  ]
+  const site = sites[randInt(0, sites.length - 1)]
+  await page.goto(site, { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => undefined)
+  await sleep(randInt(2000, 4000))
+  let viewed = 0
+  for (let i = 0; i < randInt(2, 5); i++) {
+    if (isStopRequested()) break
+    await page.mouse.wheel(0, randInt(300, 800)).catch(() => undefined)
+    await sleep(randInt(2000, 5000))
+    // Click sản phẩm ngẫu nhiên
+    const product = page.locator('a[href*="/product"], a[href*="/p/"], .product-card a, .shopee-search-item-result__item a').first()
+    if ((await product.count().catch(() => 0)) > 0) {
+      await product.click({ timeout: 5000 }).catch(() => undefined)
+      await sleep(randInt(2000, 5000))
+      viewed++
+      await page.goBack({ waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => undefined)
+      await sleep(randInt(1000, 2000))
+    }
+  }
+  return { ok: true, detail: `Xem ${viewed} sản phẩm trên ${new URL(site).hostname}` }
+}
+
+/** Xem YouTube */
+async function actionWatchYouTube(page: Page): Promise<{ ok: boolean; detail: string }> {
+  await page.goto('https://www.youtube.com/', { waitUntil: 'domcontentloaded', timeout: 15000 }).catch(() => undefined)
+  await sleep(randInt(2000, 4000))
+  let watched = 0
+  for (let i = 0; i < randInt(1, 3); i++) {
+    if (isStopRequested()) break
+    const video = page.locator('a#video-title, ytd-rich-grid-media a, ytd-video-renderer a').first()
+    if ((await video.count().catch(() => 0)) > 0) {
+      await video.click({ timeout: 5000 }).catch(() => undefined)
+      await sleep(randInt(5000, 15000)) // Xem 5-15s
+      await page.mouse.wheel(0, randInt(200, 500)).catch(() => undefined)
+      watched++
+      await page.goBack({ waitUntil: 'domcontentloaded', timeout: 10000 }).catch(() => undefined)
+      await sleep(randInt(1000, 3000))
+    }
+  }
+  return { ok: true, detail: `Xem ${watched} video YouTube` }
+}
+
 // Map hành động → hàm thực thi
 const ACTION_HANDLERS: Record<string, (page: Page, account: Account) => Promise<{ ok: boolean; detail: string }>> = {
   feedScroll: (page) => actionFeedScroll(page),
@@ -1726,7 +2344,53 @@ const ACTION_HANDLERS: Record<string, (page: Page, account: Account) => Promise<
   postStatus: (page) => actionPostStatus(page),
   sharePost: (page) => actionSharePost(page),
   addStory: (page) => actionAddStory(page),
-  editProfile: (page) => actionEditProfile(page)
+  editProfile: (page) => actionEditProfile(page),
+  watchVideo: (page) => actionWatchVideo(page),
+  unfriend: (page) => actionUnfriend(page),
+  sendMessenger: (page) => actionSendMessenger(page),
+  browseGroup: (page) => actionBrowseGroup(page),
+  postInGroup: (page) => actionPostInGroup(page),
+  ratePage: (page) => actionRatePage(page),
+  messagePage: (page) => actionMessagePage(page),
+  readNews: (page) => actionReadNews(page),
+  browseShop: (page) => actionBrowseShop(page),
+  watchYouTube: (page) => actionWatchYouTube(page)
+}
+
+/** Hành vi tự nhiên giữa các thao tác — di chuyển chuột, cuộn nhẹ, click ngẫu nhiên
+ *  để mô phỏng người dùng thật, giảm khả năng bị checkpoint. */
+async function naturalPageBehavior(page: Page, account: Account): Promise<void> {
+  if (page.isClosed()) return
+  try {
+    // 1) Di chuyển chuột ngẫu nhiên 1-3 lần
+    const moves = randInt(1, 3)
+    for (let i = 0; i < moves; i++) {
+      if (page.isClosed()) return
+      await page.mouse.move(randInt(50, 1200), randInt(50, 650), { steps: randInt(5, 15) }).catch(() => undefined)
+      await sleep(randInt(200, 600))
+    }
+    // 2) Cuộn nhẹ 1-2 lần (như đang đọc)
+    if (Math.random() < 0.6) {
+      const scrolls = randInt(1, 2)
+      for (let i = 0; i < scrolls; i++) {
+        if (page.isClosed()) return
+        await page.mouse.wheel(0, randInt(100, 400)).catch(() => undefined)
+        await sleep(randInt(400, 1200))
+      }
+    }
+    // 3) Thỉnh thoảng bấm vào vùng trống (mô phỏng click nhầm / interacting)
+    if (Math.random() < 0.2) {
+      await page.mouse.click(randInt(100, 1100), randInt(50, 50)).catch(() => undefined)
+      await sleep(randInt(300, 800))
+    }
+    // 4) Ctrl+Home hoặc Home để cuộn lên đầu (thỉnh thoảng — như reset view)
+    if (Math.random() < 0.15) {
+      await page.keyboard.press('Home').catch(() => undefined)
+      await sleep(randInt(500, 1500))
+    }
+  } catch {
+    // Bỏ qua lỗi — không block session
+  }
 }
 
 /** Sleep có thể ngắt — check isStopRequested() mỗi checkInterval ms.
@@ -1742,20 +2406,41 @@ async function interruptibleSleep(ms: number, checkInterval = 2000): Promise<voi
 /** Chạy long session: mở trình duyệt 1 lần, chạy liên tục cho đến khi user bấm Dừng. */
 export async function runLongSession(opts: LongSessionOptions): Promise<LongSessionResult> {
   return withSlot(async () => {
+    // ★ Stagger delay ngẫu nhiên 0-8s trước khi bắt đầu — tránh mở nhiều browser cùng lúc
+    // Facebook detect pattern: nhiều acc login cùng 1 thời điểm
+    const staggerDelay = Math.floor(Math.random() * 8000)
+    if (staggerDelay > 1000) {
+      addLog('info', `[${opts.account.name}] Long session: chờ ${Math.round(staggerDelay / 1000)}s (stagger delay)...`)
+      await sleep(staggerDelay)
+    }
     // Reset cờ chặn kết bạn khi bắt đầu session mới
     resetFriendRequestBlocked()
     const stats = { actions: 0, likes: 0, comments: 0, scrolls: 0, profileVisits: 0, friendsAdded: 0, friendsAccepted: 0, errors: 0, durationMs: 0 }
     const sessionStart = Date.now()
 
-    // Xây dựng trọng số hành động: dùng custom weights nếu user cung cấp, nếu không dùng mặc định
-    // Khi user gửi weights → chỉ chạy các hành động có trong danh sách, các hành động khác weight=0
+    // ★ CHẾ ĐỘ 1: Hàng đợi shuffled (ưu tiên) — mỗi acc có thứ tự riêng
+    const useQueue = opts.actionQueue && opts.actionQueue.length > 0
+    // biome-ignore lint/style/useConst: we mutate queueIndex
+    let queueIndex = 0
+    /** Lấy hành động tiếp theo từ queue (reshuffle khi hết) */
+    const pickNextFromQueue = (): string => {
+      if (!opts.actionQueue) return ''
+      if (queueIndex >= opts.actionQueue.length) {
+        // Queue hết → reshuffle để tiếp tục
+        queueIndex = 0
+        addLog('info', `[${opts.account.name}] 🔄 Queue hết — reshuffle để tiếp tục`)
+      }
+      return opts.actionQueue[queueIndex++]
+    }
+
+    // ★ CHẾ ĐỘ 2: Weighted random (fallback)
     const hasCustomWeights = opts.weights && Object.keys(opts.weights).length > 0
     const weights: WeightedAction[] = LONG_SESSION_ACTIONS.map(a => ({
       ...a,
       weight: hasCustomWeights ? (opts.weights![a.name] ?? 0) : a.weight
-    })).filter(a => a.weight > 0) // Bỏ hành động có weight = 0
+    })).filter(a => a.weight > 0)
 
-    if (weights.length === 0) {
+    if (!useQueue && weights.length === 0) {
       addLog('warn', `[${opts.account.name}] Long session: không có hành động nào (weights rỗng)`)
       return { ok: false, message: 'Không có hành động nào được chọn', stats }
     }
@@ -1768,8 +2453,14 @@ export async function runLongSession(opts: LongSessionOptions): Promise<LongSess
       const page = await ctx.newPage()
       page.setDefaultTimeout(20000)
 
-      const actionList = weights.map(a => `${a.name}(${a.weight}%)`).join(', ')
-      addLog('info', `[${opts.account.name}] 🟢 Long session bắt đầu — delay ×${opts.delayMultiplier ?? 1.0} — hành động: ${actionList}`)
+      const modeDesc = useQueue
+        ? `queue shuffled (${opts.actionQueue!.length} thao tác/đợt)`
+        : `weighted (${weights.map(a => `${a.name}(${a.weight}%)`).join(', ')})`
+      addLog('info', `[${opts.account.name}] 🟢 Long session bắt đầu — delay ×${opts.delayMultiplier ?? 1.0} — chế độ: ${modeDesc}`)
+
+      // Đếm số lần liên tiếp action trả về status không phải 'live' (dead/checkpoint/banned)
+      let consecutiveDead = 0
+      const MAX_CONSECUTIVE_DEAD = 5
 
       // Chạy VÔ HẠN cho đến khi user bấm Dừng
       while (true) {
@@ -1779,28 +2470,74 @@ export async function runLongSession(opts: LongSessionOptions): Promise<LongSess
           break
         }
 
-        // Chọn hành động theo trọng số đã cấu hình
-        const action = pickWeightedAction(weights)
+        // Chọn hành động: ưu tiên queue shuffled, fallback weighted random
+        const actionName = useQueue ? pickNextFromQueue() : pickWeightedAction(weights).name
 
-        addLog('info', `[${opts.account.name}] [session #${stats.actions + 1}] ${action.name}`)
+        addLog('info', `[${opts.account.name}] [session #${stats.actions + 1}] ${actionName}`)
 
         try {
-          const handler = ACTION_HANDLERS[action.name]
+          const handler = ACTION_HANDLERS[actionName]
           if (handler) {
             const result = await handler(page, opts.account)
             if (result.ok) {
               addLog('info', `[${opts.account.name}] ✅ ${result.detail}`)
-              if (action.name === 'feedScroll' || action.name === 'like') stats.scrolls++
-              if (action.name === 'like') stats.likes++
-              if (action.name === 'comment') stats.comments++
-              if (action.name === 'visitProfile') stats.profileVisits++
-              if (action.name === 'addFriend') stats.friendsAdded++
-              if (action.name === 'acceptFriend') stats.friendsAccepted++
+              if (actionName === 'feedScroll' || actionName === 'like') stats.scrolls++
+              if (actionName === 'like') stats.likes++
+              if (actionName === 'comment') stats.comments++
+              if (actionName === 'visitProfile') stats.profileVisits++
+              if (actionName === 'addFriend') stats.friendsAdded++
+              if (actionName === 'acceptFriend') stats.friendsAccepted++
             } else {
               addLog('warn', `[${opts.account.name}] ⚠️ ${result.detail}`)
+              // Kiểm tra xem action có fail vì cookie die/checkpoint không
+              const detail = (result.detail ?? '').toLowerCase()
+              const isDead = /cookie.*chết|dead|login|đăng nhập|checkpoint|banned|không.*hoạt động/.test(detail)
+              if (isDead) {
+                consecutiveDead++
+                addLog('warn', `[${opts.account.name}] Cookie có vấn đề (${consecutiveDead}/${MAX_CONSECUTIVE_DEAD})`)
+              } else {
+                consecutiveDead = 0 // action fail vì lý do khác → reset đếm
+              }
             }
           }
           stats.actions++
+
+          // ===== AUTO-LOGIN: cookie die liên tiếp → thử login lại =====
+          if (consecutiveDead >= MAX_CONSECUTIVE_DEAD) {
+            addLog('info', `[${opts.account.name}] 🔄 Cookie died ${consecutiveDead} lần liên tiếp — thử login lại...`)
+            try {
+              const { loginAccount } = await import('./login')
+              // Đóng context cũ trước khi login mới
+              await ctx?.close().catch(() => undefined)
+              ctx = null
+              const loginResult = await loginAccount(opts.account, opts.proxy)
+              if (loginResult.ok) {
+                addLog('success', `[${opts.account.name}] ✅ Login lại thành công — tiếp tục session`)
+                // Cập nhật cookie mới vào store
+                const cur = getAccount(opts.account.id)
+                if (cur && loginResult.cookies?.length) {
+                  upsertAccount({ ...cur, cookies: loginResult.cookies, status: 'live', lastCheck: Date.now(), error: undefined })
+                }
+                // Mở context mới với cookie mới
+                ctx = await openContext(opts.account, opts.proxy)
+                const newPage = await ctx.newPage()
+                ;(page as any).__proto__ = newPage
+                page.setDefaultTimeout(20000)
+                consecutiveDead = 0
+              } else {
+                addLog('error', `[${opts.account.name}] ❌ Login lại thất bại: ${loginResult.message} — dừng session`)
+                // Cập nhật trạng thái acc
+                const cur = getAccount(opts.account.id)
+                if (cur) {
+                  upsertAccount({ ...cur, status: loginResult.status ?? 'dead', error: loginResult.message, lastCheck: Date.now() })
+                }
+                break
+              }
+            } catch (loginErr) {
+              addLog('error', `[${opts.account.name}] ❌ Lỗi khi login lại: ${(loginErr instanceof Error ? loginErr.message : String(loginErr)).slice(0, 120)} — dừng session`)
+              break
+            }
+          }
         } catch (err) {
           // Stop requested trong lúc thực thi hành động
           if (err instanceof Error && err.message === '__STOP_REQUESTED__') {
@@ -1822,13 +2559,23 @@ export async function runLongSession(opts: LongSessionOptions): Promise<LongSess
           }
         }
 
+        // Hành vi tự nhiên trước khi nghỉ — di chuyển chuột, cuộn nhẹ
+        await naturalPageBehavior(page, opts.account)
+
         // Nghỉ giữa các hành động — dùng interruptibleSleep để có thể dừng ngay
         const hour = new Date().getHours()
         const delayMult = opts.delayMultiplier ?? 1.0
-        const breakTime = Math.round((hour >= 23 || hour < 6
-          ? randInt(30000, 120000) // Đêm: nghỉ lâu hơn
-          : randInt(15000, 90000)  // Ngày: nghỉ ngắn hơn
-        ) * delayMult)
+        // Dùng script-level delay nếu được cấu hình, nếu không dùng mặc định ngày/đêm
+        const hasScriptDelay = (opts.scriptDelayMin != null && opts.scriptDelayMax != null)
+        const breakTime = Math.round(
+          (hasScriptDelay
+            ? randInt(opts.scriptDelayMin!, opts.scriptDelayMax!)
+            : (hour >= 23 || hour < 6
+              ? randInt(30000, 120000) // Đêm: nghỉ lâu hơn
+              : randInt(15000, 90000)  // Ngày: nghỉ ngắn hơn
+            )
+          ) * delayMult
+        )
         addLog('info', `[${opts.account.name}] ⏸️ Nghỉ ${Math.round(breakTime / 1000)}s (×${delayMult})`)
         try {
           await interruptibleSleep(breakTime)

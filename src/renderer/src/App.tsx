@@ -7,6 +7,7 @@ import { Proxies } from './pages/Proxies'
 import { LongSessionPage } from './pages/LongSession'
 import { Logs } from './pages/Logs'
 import { SettingsPage } from './pages/Settings'
+import { Trash } from './pages/Trash'
 import { useApp } from './store'
 import type { PageKey } from './utils'
 
@@ -32,6 +33,7 @@ export default function App(): JSX.Element {
           <>
             {page === 'dashboard' && <Dashboard onNavigate={setPage} />}
             {page === 'accounts' && <Accounts />}
+            {page === 'trash' && <Trash />}
             {page === 'proxies' && <Proxies />}
             {page === 'longsession' && <LongSessionPage />}
             {page === 'logs' && <Logs />}

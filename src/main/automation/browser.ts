@@ -175,7 +175,8 @@ const CHECKPOINT_LAUNCH_ARGS = [
   '--disable-client-side-phishing-detection'
 ]
 
-// Script inject vào browser để tạo fake video stream (canvas vẽ mặt người)
+// Script inject vào browser để tạo fake video stream (canvas vẽ mặt người REALISTIC)
+// Nâng cấp: chớp mắt tự nhiên, quay đầu nhẹ, ánh sáng thay đổi, breathing motion
 // Dùng string vì addInitScript chạy trong browser context, không có DOM types ở Node.js
 const FACE_VIDEO_SCRIPT = `
 (() => {
@@ -187,38 +188,180 @@ const FACE_VIDEO_SCRIPT = `
     canvas.width = W; canvas.height = H;
     const c = canvas.getContext('2d');
     let frame = 0;
+    // Random seed cho mỗi context — mỗi acc có vẻ mặt hơi khác
+    const seed = Math.random() * 1000;
+    function noise(x) { return Math.sin(x * 127.1 + seed) * 43758.5453 % 1; }
+    function lerp(a, b, t) { return a + (b - a) * t; }
+    function smoothstep(t) { return t * t * (3 - 2 * t); }
     function draw() {
       frame++;
-      const t = frame / 24;
-      c.fillStyle = '#3a3a3a';
+      const t = frame / 30;
+      // === Background ===
+      const bgR = 50 + Math.sin(t * 0.05) * 3;
+      const bgG = 52 + Math.sin(t * 0.07) * 3;
+      const bgB = 55 + Math.sin(t * 0.03) * 3;
+      c.fillStyle = 'rgb(' + bgR + ',' + bgG + ',' + bgB + ')';
       c.fillRect(0, 0, W, H);
-      const mx = W/2 + Math.sin(t*0.4)*8;
-      const my = H/2 + Math.cos(t*0.25)*5;
-      c.fillStyle = '#f0c890';
-      c.beginPath(); c.ellipse(mx, my, 90, 110, 0, 0, Math.PI*2); c.fill();
-      c.fillStyle = '#1a0a00';
-      c.beginPath(); c.ellipse(mx, my-80, 95, 50, 0, Math.PI, Math.PI*2); c.fill();
-      c.beginPath(); c.ellipse(mx-30, my-65, 60, 30, -0.2, Math.PI, Math.PI*2); c.fill();
-      c.beginPath(); c.ellipse(mx+30, my-65, 60, 30, 0.2, Math.PI, Math.PI*2); c.fill();
-      c.fillStyle = '#fff';
-      c.beginPath(); c.ellipse(mx-28, my-15, 16, 11, 0, 0, Math.PI*2); c.fill();
-      c.beginPath(); c.ellipse(mx+28, my-15, 16, 11, 0, 0, Math.PI*2); c.fill();
-      c.fillStyle = '#1a3060';
-      c.beginPath(); c.arc(mx-28+Math.sin(t*0.8)*3, my-15, 7, 0, Math.PI*2); c.fill();
-      c.beginPath(); c.arc(mx+28+Math.sin(t*0.8)*3, my-15, 7, 0, Math.PI*2); c.fill();
-      c.fillStyle = '#000';
-      c.beginPath(); c.arc(mx-28+Math.sin(t*0.8)*3, my-15, 3, 0, Math.PI*2); c.fill();
-      c.beginPath(); c.arc(mx+28+Math.sin(t*0.8)*3, my-15, 3, 0, Math.PI*2); c.fill();
-      c.strokeStyle = '#d4a574'; c.lineWidth = 2.5;
-      c.beginPath(); c.moveTo(mx, my); c.lineTo(mx-6, my+16); c.lineTo(mx+6, my+16); c.closePath(); c.stroke();
-      c.strokeStyle = '#b85050'; c.lineWidth = 3;
-      c.beginPath(); c.arc(mx, my+32, 18, 0.15, Math.PI-0.15); c.stroke();
+      // === Ambient light variation (ánh sáng môi trường thay đổi nhẹ) ===
+      const lightX = W/2 + Math.sin(t * 0.15) * 40;
+      const lightY = H * 0.3 + Math.cos(t * 0.12) * 20;
+      const grad = c.createRadialGradient(lightX, lightY, 50, lightX, lightY, 350);
+      grad.addColorStop(0, 'rgba(255,240,220,0.08)');
+      grad.addColorStop(1, 'rgba(0,0,0,0)');
+      c.fillStyle = grad;
+      c.fillRect(0, 0, W, H);
+      // === Head movement (quay đầu nhẹ, không cố định) ===
+      const headTilt = Math.sin(t * 0.25) * 0.03; // tilt trái/phải
+      const headTurnX = Math.sin(t * 0.18) * 6;   // quay trái/phải
+      const headNodY = Math.cos(t * 0.22) * 4;    // gật đầu
+      const breathY = Math.sin(t * 1.2) * 2;      // hơi thở
+      const mx = W/2 + headTurnX + Math.sin(t * 0.4 + seed) * 4;
+      const my = H/2 + headNodY + breathY + Math.cos(t * 0.3) * 3;
+      c.save();
+      c.translate(mx, my);
+      c.rotate(headTilt);
+      // === Neck ===
       c.fillStyle = '#e8b888';
-      c.beginPath(); c.ellipse(mx-70, my+20, 22, 35, -0.3, 0, Math.PI*2); c.fill();
-      c.beginPath(); c.ellipse(mx+70, my+20, 22, 35, 0.3, 0, Math.PI*2); c.fill();
-      c.fillStyle = '#d4a878';
-      c.beginPath(); c.ellipse(mx, my+130, 60, 20, 0, Math.PI, Math.PI*2); c.fill();
-      c.beginPath(); c.ellipse(mx-10, my+135, 35, 12, 0, Math.PI, Math.PI*2); c.fill();
+      c.beginPath(); c.ellipse(0, 115, 28, 40, 0, 0, Math.PI*2); c.fill();
+      // === Shoulders ===
+      c.fillStyle = '#556b8a';
+      c.beginPath(); c.ellipse(0, 160, 90, 35, 0, 0, Math.PI*2); c.fill();
+      c.fillStyle = '#4a5f7d';
+      c.beginPath(); c.ellipse(0, 165, 85, 30, 0, 0, Math.PI*2); c.fill();
+      // === Hair ===
+      c.fillStyle = '#1a0a00';
+      c.beginPath(); c.ellipse(0, -80, 95, 52, 0, Math.PI, Math.PI*2); c.fill();
+      c.beginPath(); c.ellipse(-35, -65, 55, 32, -0.15, Math.PI, Math.PI*2); c.fill();
+      c.beginPath(); c.ellipse(35, -65, 55, 32, 0.15, Math.PI, Math.PI*2); c.fill();
+      // Hair strands (sợi tóc)
+      c.strokeStyle = '#2a1505'; c.lineWidth = 1.5;
+      for (let i = 0; i < 8; i++) {
+        const hx = -40 + i * 10;
+        const hy = -100 + Math.sin(t * 0.3 + i) * 2;
+        c.beginPath();
+        c.moveTo(hx, hy);
+        c.quadraticCurveTo(hx + Math.sin(t * 0.2 + i) * 3, hy + 30, hx + Math.sin(t * 0.15 + i) * 5, hy + 55);
+        c.stroke();
+      }
+      // === Face shape (hình dạng khuôn mặt tự nhiên hơn) ===
+      c.fillStyle = '#f0c890';
+      c.beginPath();
+      c.moveTo(-82, -20);
+      c.quadraticCurveTo(-90, 20, -70, 60);
+      c.quadraticCurveTo(-50, 95, 0, 100);
+      c.quadraticCurveTo(50, 95, 70, 60);
+      c.quadraticCurveTo(90, 20, 82, -20);
+      c.quadraticCurveTo(70, -70, 0, -75);
+      c.quadraticCurveTo(-70, -70, -82, -20);
+      c.fill();
+      // === Skin shadow (bóng đổ nhẹ trên mặt) ===
+      const shadowGrad = c.createLinearGradient(-80, -70, 80, 100);
+      shadowGrad.addColorStop(0, 'rgba(200,150,100,0)');
+      shadowGrad.addColorStop(0.5, 'rgba(180,130,80,0.05)');
+      shadowGrad.addColorStop(1, 'rgba(150,100,60,0.1)');
+      c.fillStyle = shadowGrad;
+      c.beginPath();
+      c.moveTo(-82, -20);
+      c.quadraticCurveTo(-90, 20, -70, 60);
+      c.quadraticCurveTo(-50, 95, 0, 100);
+      c.quadraticCurveTo(50, 95, 70, 60);
+      c.quadraticCurveTo(90, 20, 82, -20);
+      c.quadraticCurveTo(70, -70, 0, -75);
+      c.quadraticCurveTo(-70, -70, -82, -20);
+      c.fill();
+      // === Ears ===
+      c.fillStyle = '#e8b888';
+      c.beginPath(); c.ellipse(-82, -5, 12, 20, -0.1, 0, Math.PI*2); c.fill();
+      c.beginPath(); c.ellipse(82, -5, 12, 20, 0.1, 0, Math.PI*2); c.fill();
+      // === Eyes (mắt — chớp mắt tự nhiên!) ===
+      const blinkCycle = t % 4; // mỗi 4 giây chớp 1 lần
+      let eyeOpen = 1;
+      if (blinkCycle > 3.7 && blinkCycle < 3.9) {
+        // Đang chớp — smooth close/open
+        const bt = (blinkCycle - 3.7) / 0.2;
+        eyeOpen = bt < 0.5 ? 1 - bt * 2 : (bt - 0.5) * 2;
+      }
+      // Đôi mắt mở — ellipse bị nén theo eyeOpen
+      for (const side of [-1, 1]) {
+        const ex = side * 28;
+        const ey = -15;
+        // whites
+        c.fillStyle = '#fff';
+        c.beginPath(); c.ellipse(ex, ey, 16, 11 * eyeOpen, 0, 0, Math.PI*2); c.fill();
+        // iris
+        const irisX = ex + Math.sin(t * 0.8) * 2;
+        c.fillStyle = '#1a3060';
+        c.beginPath(); c.arc(irisX, ey, 7 * eyeOpen, 0, Math.PI*2); c.fill();
+        // pupil
+        c.fillStyle = '#000';
+        c.beginPath(); c.arc(irisX, ey, 3 * eyeOpen, 0, Math.PI*2); c.fill();
+        // Highlight (ánh sáng)
+        if (eyeOpen > 0.3) {
+          c.fillStyle = 'rgba(255,255,255,0.6)';
+          c.beginPath(); c.arc(irisX + 2, ey - 2, 2, 0, Math.PI*2); c.fill();
+        }
+        // Eyelid shadow khi nhắm
+        if (eyeOpen < 0.8) {
+          c.fillStyle = '#e0b888';
+          c.beginPath(); c.ellipse(ex, ey - 4, 18, 12 * (1 - eyeOpen), 0, 0, Math.PI*2); c.fill();
+        }
+        // Eyebrows (lông mày — chuyển động nhẹ)
+        c.strokeStyle = '#2a1505'; c.lineWidth = 2.5;
+        const browY = ey - 22 + Math.sin(t * 0.3 + side) * 1.5;
+        c.beginPath();
+        c.moveTo(ex - 14, browY + 2);
+        c.quadraticCurveTo(ex, browY - 3, ex + 14, browY + 1);
+        c.stroke();
+      }
+      // === Nose (mũi) ===
+      c.strokeStyle = '#d4a574'; c.lineWidth = 1.5;
+      c.beginPath();
+      c.moveTo(0, -8);
+      c.quadraticCurveTo(3 + Math.sin(t * 0.1) * 1, 15, 0, 22);
+      c.quadraticCurveTo(-8, 28, 0, 30);
+      c.stroke();
+      // Nostrils
+      c.fillStyle = '#c89870';
+      c.beginPath(); c.ellipse(-5, 28, 4, 2.5, 0, 0, Math.PI*2); c.fill();
+      c.beginPath(); c.ellipse(5, 28, 4, 2.5, 0, 0, Math.PI*2); c.fill();
+      // === Mouth (miệng — hơi chuyển động như đang nói) ===
+      const mouthOpen = Math.abs(Math.sin(t * 0.6)) * 2;
+      c.strokeStyle = '#b85050'; c.lineWidth = 2.5;
+      c.beginPath();
+      c.moveTo(-18, 48);
+      c.quadraticCurveTo(-8, 44 + mouthOpen, 0, 46);
+      c.quadraticCurveTo(8, 44 + mouthOpen, 18, 48);
+      c.stroke();
+      // Lower lip
+      c.strokeStyle = '#c86060'; c.lineWidth = 2;
+      c.beginPath();
+      c.moveTo(-15, 50);
+      c.quadraticCurveTo(0, 56 + mouthOpen, 15, 50);
+      c.stroke();
+      // === Hands (tay — thỉnh thoảng chạm mặt) ===
+      if (Math.sin(t * 0.15 + seed) > 0.85) {
+        c.fillStyle = '#e8b888';
+        const handX = 70 + Math.sin(t * 0.5) * 5;
+        const handY = 40 + Math.cos(t * 0.4) * 5;
+        c.beginPath(); c.ellipse(handX, handY, 15, 20, 0.3, 0, Math.PI*2); c.fill();
+        // Fingers
+        for (let f = 0; f < 4; f++) {
+          c.beginPath();
+          c.ellipse(handX - 5 + f * 4, handY - 15, 3, 8, 0.1 * f, 0, Math.PI*2);
+          c.fill();
+        }
+      }
+      c.restore();
+      // === Subtle noise grain (nhiễu nhẹ — giống camera thật) ===
+      if (frame % 3 === 0) {
+        const imageData = c.getImageData(0, 0, W, H);
+        const data = imageData.data;
+        for (let i = 0; i < data.length; i += 16) {
+          const n = (Math.random() - 0.5) * 6;
+          data[i] += n; data[i+1] += n; data[i+2] += n;
+        }
+        c.putImageData(imageData, 0, 0);
+      }
       requestAnimationFrame(draw);
     }
     draw();
@@ -348,6 +491,17 @@ export function registerOpenContext(accountId: string, ctx: BrowserContext): voi
   arrangeOpenContexts()
 }
 
+/** Đóng cửa sổ trình duyệt đang giữ mở của tài khoản (nếu có) — dùng trước khi mở context mới
+ *  để tránh 1 account mở 2 Chrome. */
+export function closeExistingOpenContext(accountId: string): void {
+  const prev = openContexts.get(accountId)
+  if (prev) {
+    void prev.close().catch(() => undefined)
+    openContexts.delete(accountId)
+    notifyOpenContextsChange()
+  }
+}
+
 /** Danh sách id tài khoản đang có cửa sổ trình duyệt được giữ mở. */
 export function getOpenContextAccountIds(): string[] {
   return [...openContexts.keys()]
@@ -371,6 +525,15 @@ export async function closeAllOpenContexts(): Promise<number> {
   for (const ctx of contexts) allContexts.delete(ctx)
   notifyOpenContextsChange()
   arrangeOpenContexts()
+
+  // ĐÓNG CẢ main browser + checkpoint browser (không chỉ contexts)
+  await closeCheckpointBrowser()
+  if (browser) {
+    await browser.close().catch(() => undefined)
+    browser = null
+    browserPromise = null
+  }
+
   return contexts.length
 }
 
@@ -400,20 +563,20 @@ export function isStopRequested(): boolean {
 // các cửa sổ tạm thời — để mọi cửa sổ trình duyệt đều được xếp thành lưới theo Bố cục trong Cài đặt.
 const allContexts = new Set<BrowserContext>()
 
-/** Ghi nhận một context trình duyệt vừa được mở (bất kể chức năng nào) để sắp xếp thành lưới. */
+/** Ghi nhận một context trình duyệt vừa được mở (bất kể chức năng nào) để sắp xếp thành lưới.
+ *  CHỈ auto-arrange khi browserAutoArrange=true. Nếu tắt, user tự di chuyển cửa sổ. */
 export function trackContext(ctx: BrowserContext): void {
   allContexts.add(ctx)
   ctx.on('close', () => {
     allContexts.delete(ctx)
-    arrangeOpenContexts()
+    if (getSettings().browserAutoArrange) arrangeOpenContexts()
   })
-  // Cửa sổ thường được tạo SAU khi mở context (newPage) — sắp xếp lại khi có trang để bắt đúng vị trí
-  ctx.on('page', (page) => {
-    arrangeOpenContexts()
-    // Trang load xong có thể làm cửa sổ đổi kích thước (dialog/popup/tự phóng to) — xếp lại sau khi load
-    page.on('load', () => arrangeOpenContexts())
+  // Cửa sổ mới mở → chỉ arrange nếu đang bật auto-arrange
+  // KHÔNG auto-arrange trên page.load để tránh cửa sổ "nhảy" khi user đã di chuyển thủ công
+  ctx.on('page', () => {
+    if (getSettings().browserAutoArrange) arrangeOpenContexts()
   })
-  arrangeOpenContexts()
+  if (getSettings().browserAutoArrange) arrangeOpenContexts()
 }
 
 let arrangeTimer: NodeJS.Timeout | null = null
@@ -422,17 +585,35 @@ let arrangeTimer: NodeJS.Timeout | null = null
 let arrangeRetryTimer: NodeJS.Timeout | null = null
 let arrangeRetryDelay = 2000
 
-/** Sắp xếp MỌI cửa sổ trình duyệt đang mở thành lưới (theo cài đặt Bố cục). Debounce để không chạy liên tục khi mở/đóng hàng loạt. */
-export function arrangeOpenContexts(): void {
+/** Sắp xếp MỌI cửa sổ trình duyệt đang mở thành lưới (theo cài đặt Bố cục). Debounce để không chạy liên tục khi mở/đóng hàng loạt.
+ *  force=true: sắp xếp NGAY LẬP TỨC bất kể browserAutoArrange (dùng cho nút "Sắp xếp ngay"). */
+export function arrangeOpenContexts(force = false): void {
+  if (force) {
+    forceArrange = true
+    // Force: xếp ngay, không debounce
+    if (arrangeTimer) clearTimeout(arrangeTimer)
+    void doArrangeOpenContexts()
+    return
+  }
   if (arrangeTimer) clearTimeout(arrangeTimer)
   arrangeTimer = setTimeout(() => {
     void doArrangeOpenContexts()
   }, 400)
 }
 
+let forceArrange = false // Bật khi user bấm "Sắp xếp ngay" — bypass browserAutoArrange
+
 async function doArrangeOpenContexts(): Promise<void> {
   // Chạy ẩn thì không có cửa sổ để sắp xếp
   if (currentHeadless) return
+  const settings = getSettings()
+  // Nếu tắt "Tự xếp lại" → không auto arrange (user tự di chuyển)
+  // NHƯNG nếu force (user bấm "Sắp xếp ngay") hoặc đang retry thì vẫn xếp
+  if (!settings.browserAutoArrange && !forceArrange && !arrangeRetryTimer) {
+    clearArrangeRetry()
+    return
+  }
+  forceArrange = false // Reset flag sau khi dùng
   const contexts = [...allContexts]
   if (contexts.length === 0) {
     // Không còn cửa sổ nào — dừng vòng lặp tự xếp lại
@@ -440,9 +621,16 @@ async function doArrangeOpenContexts(): Promise<void> {
     return
   }
 
-  const settings = getSettings()
-  const cols = Math.max(1, Math.min(8, settings.browserCols || 3))
-  const rows = Math.max(1, Math.min(6, settings.browserRows || 2))
+  const cols = Math.max(1, Math.min(10, settings.browserCols || 3))
+  const rows = Math.max(1, Math.min(10, settings.browserRows || 2))
+  const gap = Math.max(2, Math.min(50, settings.browserGap || 4))
+  // Chrome window decoration: title bar (~30px) + borders (~2px each side)
+  // Dùng offset để bù viền → nội dung Facebook vừa khít ô lưới
+  const CHROME_TITLE_BAR = 30
+  const CHROME_SIDE_BORDER = 2
+  const CHROME_BOTTOM_BORDER = 2
+  const chromeOffsetX = CHROME_SIDE_BORDER * 2 // trái + phải
+  const chromeOffsetY = CHROME_TITLE_BAR + CHROME_BOTTOM_BORDER // trên + dưới
 
   const pages: Page[] = []
   for (const ctx of contexts) {
@@ -450,28 +638,38 @@ async function doArrangeOpenContexts(): Promise<void> {
     if (page) pages.push(page)
   }
   if (pages.length === 0) {
-    // Có context nhưng chưa có cửa sổ nào — thử lại sau
     scheduleArrangeRetry()
     return
   }
 
   let allPlaced = true
   try {
-    // Lưu ý: workArea của Electron tính theo DIP (khớp với tọa độ cửa sổ của Chrome) nhưng chỉ dựa trên
-    // màn hình chính — cửa sổ mở ở màn hình phụ vẫn sẽ được xếp về lưới trên màn hình chính.
     const { workArea } = screen.getPrimaryDisplay()
-    // Vượt quá lưới cấu hình thì tự mở rộng thêm hàng phía dưới
-    const totalRows = Math.max(rows, Math.ceil(pages.length / cols))
-    const width = Math.floor(workArea.width / cols)
-    const height = Math.floor(workArea.height / totalRows)
+    // rows = số hàng TỐI ĐA hiển thị trên màn hình
+    // Nếu nhiều cửa sổ hơn → chồng lên lớp dưới (không đè mép)
+    const visibleRows = Math.min(rows, Math.ceil(pages.length / cols))
+    // Tính cell size dựa trên số hàng THỰC TẾ hiển thị (max = rows setting)
+    const cellW = Math.floor((workArea.width - gap * (cols - 1)) / cols)
+    const cellH = Math.floor((workArea.height - gap * (visibleRows - 1)) / visibleRows)
+    const winW = cellW + chromeOffsetX
+    const winH = cellH + chromeOffsetY
+    // Căn giữa lưới trên màn hình
+    const gridW = cellW * cols + gap * (cols - 1)
+    const gridH = cellH * visibleRows + gap * (visibleRows - 1)
+    const offsetX = workArea.x + Math.floor((workArea.width - gridW) / 2)
+    const offsetY = workArea.y + Math.floor((workArea.height - gridH) / 2)
     for (let i = 0; i < pages.length; i++) {
       const col = i % cols
       const row = Math.floor(i / cols)
+      // Hàng thực tế trên màn hình (0-based) — nếu row >= visibleRows → chồng lên hàng cuối
+      const displayRow = Math.min(row, visibleRows - 1)
+      const x = offsetX + col * (cellW + gap) - CHROME_SIDE_BORDER
+      const y = offsetY + displayRow * (cellH + gap) - CHROME_TITLE_BAR
       const ok = await setWindowBounds(pages[i], {
-        left: workArea.x + col * width,
-        top: workArea.y + row * height,
-        width,
-        height
+        left: Math.max(0, x),
+        top: Math.max(0, y),
+        width: winW,
+        height: winH
       })
       if (!ok) allPlaced = false
     }
@@ -739,6 +937,44 @@ export async function openContext(
   // Che các đặc trưng fingerprint mà Facebook dùng để nhận diện automation:
   // navigator.webdriver, chrome object, plugins, languages, screen, WebGL vendor/renderer
   await ctx.addInitScript(STEALTH_SCRIPT)
+
+  // ===== Anti-detect nâng cao: fingerprint ngẫu nhiên mỗi context =====
+  // Mỗi account có viewport, screen, timezone, user agent khác nhau → tránh bị Facebook detect
+  // cùng 1 fingerprint từ nhiều acc-opening cùng lúc
+  const fingerprints = [
+    { w: 1366, h: 768, tz: 'Asia/Ho_Chi_Minh', ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36', vendor: 'Google Inc.' },
+    { w: 1920, h: 1080, tz: 'Asia/Ho_Chi_Minh', ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36', vendor: 'Google Inc.' },
+    { w: 1440, h: 900, tz: 'Asia/Ho_Chi_Minh', ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36', vendor: 'Google Inc.' },
+    { w: 1280, h: 720, tz: 'Asia/Ho_Chi_Minh', ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36', vendor: 'Google Inc.' },
+    { w: 1536, h: 864, tz: 'Asia/Ho_Chi_Minh', ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36', vendor: 'Google Inc.' },
+    { w: 1280, h: 800, tz: 'Asia/Ho_Chi_Minh', ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15', vendor: 'Apple Computer, Inc.' },
+    { w: 1600, h: 900, tz: 'Asia/Ho_Chi_Minh', ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/118.0.0.0 Safari/537.36', vendor: 'Google Inc.' },
+    { w: 1366, h: 768, tz: 'Asia/Ho_Chi_Minh', ua: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36', vendor: 'Google Inc.' }
+  ]
+  const fp = fingerprints[Math.floor(Math.random() * fingerprints.length)]
+  await ctx.addInitScript(`(() => {
+    // Override screen properties
+    Object.defineProperty(screen, 'width', { get: () => ${fp.w}, configurable: true })
+    Object.defineProperty(screen, 'height', { get: () => ${fp.h}, configurable: true })
+    Object.defineProperty(screen, 'availWidth', { get: () => ${fp.w}, configurable: true })
+    Object.defineProperty(screen, 'availHeight', { get: () => ${fp.h - 40}, configurable: true })
+    Object.defineProperty(screen, 'colorDepth', { get: () => 24, configurable: true })
+    Object.defineProperty(screen, 'pixelDepth', { get: () => 24, configurable: true })
+    // Override navigator properties
+    Object.defineProperty(navigator, 'userAgent', { get: () => '${fp.ua}', configurable: true })
+    Object.defineProperty(navigator, 'vendor', { get: () => '${fp.vendor}', configurable: true })
+    Object.defineProperty(navigator, 'platform', { get: () => 'Win32', configurable: true })
+    // Override devicePixelRatio
+    Object.defineProperty(window, 'devicePixelRatio', { get: () => ${Math.random() > 0.5 ? 1.5 : 1}, configurable: true })
+    // Override timezone
+    const origResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
+    Intl.DateTimeFormat.prototype.resolvedOptions = function() {
+      const result = origResolvedOptions.call(this);
+      result.timeZone = '${fp.tz}';
+      return result;
+    };
+  })()`)
+  addLog('info', `[${account.name}] Fingerprint ngẫu nhiên: ${fp.w}x${fp.h}, ${fp.tz}, ${fp.vendor}`)
 
   // Checkpoint: inject fake video stream có "mặt người" qua canvas
   // Flag --use-fake-device-for-media-stream chỉ tạo màn hình đen → Facebook không chấp nhận.

@@ -154,10 +154,32 @@ export interface Settings {
   // Bố cục lưới cho các cửa sổ trình duyệt đang giữ mở (sau khi đăng nhập)
   browserCols: number // số cửa sổ trên 1 hàng
   browserRows: number // số hàng tối đa
+  // Kích thước cố định mỗi cửa sổ trình duyệt (px) — Maxcare style
+  browserWinW: number
+  browserWinH: number
+  // Khoảng cách (px) giữa các cửa sổ trình duyệt — ngăn đè lên nhau
+  browserGap: number
+  // Tự xếp lại cửa sổ khi mở/đóng — tắt để tự do di chuyển và sắp xếp thủ công
+  browserAutoArrange: boolean
   // Các cột hiển thị trong bảng Tài khoản — chọn trong menu "Cột" trên thanh công cụ
   accountColumns: string[]
   // Độ rộng từng cột trong bảng Tài khoản (kéo co giãn) — lưu bền theo từng cột
   accountColumnWidths: Record<string, number>
+  // ---- Long Session Config ----
+  // Groups
+  groupAdminAnswers: string[]
+  groupJoinPerDay: number
+  // External browsing
+  externalSites: string[]
+  externalTimePerSite: number
+  // Profile setup
+  avatarFolder: string
+  bioList: string[]
+  // Friend limits
+  friendLimitNew: number
+  friendLimitAged: number
+  friendDelayMin: number
+  friendDelayMax: number
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -179,6 +201,10 @@ export const DEFAULT_SETTINGS: Settings = {
   checkpointBrowserFallback: true,
   browserCols: 3,
   browserRows: 2,
+  browserWinW: 480,
+  browserWinH: 320,
+  browserGap: 4,
+  browserAutoArrange: true,
   accountColumns: [
     'name',
     'fbName',
@@ -208,7 +234,18 @@ export const DEFAULT_SETTINGS: Settings = {
   friendKeywords: [] as string[],
   friendMessages: [] as string[],
   pageLinks: [] as string[],
-  clearBrowserData: false
+  clearBrowserData: false,
+  // ---- Long Session Defaults ----
+  groupAdminAnswers: ['{Tôi đồng ý nội quy|Đồng ý|OK admin|Em đồng ý}'],
+  groupJoinPerDay: 2,
+  externalSites: ['dantri.com.vn', 'vnexpress.net', 'kenh14.vn', 'shopee.vn', 'youtube.com'],
+  externalTimePerSite: 120,
+  avatarFolder: '',
+  bioList: [] as string[],
+  friendLimitNew: 5,
+  friendLimitAged: 15,
+  friendDelayMin: 30,
+  friendDelayMax: 60
 }
 
 export interface ParsedAccountInput {
@@ -377,6 +414,7 @@ export interface BrowserInstallProgressEvent {
 
 export interface Snapshot {
   accounts: Account[]
+  deletedAccounts: Account[]
   proxies: ProxyInfo[]
   logs: LogEntry[]
   jobs: Job[]

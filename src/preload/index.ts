@@ -33,6 +33,9 @@ const api = {
     // Gán proxy hàng loạt: dán danh sách proxy → lưu + phân đều (1 proxy/acc, dùng lại vòng tròn)
     assignProxiesMany: (payload: { text: string; accountIds: string[]; mode?: 'sequential' | 'shared' | 'roundrobin'; accountsPerProxy?: number }): Promise<{ saved: number; assigned: number; proxyIds: string[] }> =>
       ipcRenderer.invoke('accounts:assignProxiesMany', payload),
+    // Gán proxy đã lưu (nhiều proxy) cho nhiều acc — phân bổ theo chế độ sequential/roundrobin/shared
+    assignSavedProxies: (payload: { proxyIds: string[]; accountIds: string[]; mode?: 'sequential' | 'shared' | 'roundrobin' }): Promise<boolean> =>
+      ipcRenderer.invoke('accounts:assignSavedProxies', payload),
     setFolder: (ids: string[], folderId: string | null): Promise<boolean> => ipcRenderer.invoke('accounts:setFolder', ids, folderId),
     check: (ids: string[]): Promise<{ done: number; total: number }> => ipcRenderer.invoke('accounts:check', ids),
     scanInfoMany: (ids: string[]): Promise<RunManyResult> => ipcRenderer.invoke('accounts:scanInfoMany', ids),
@@ -42,12 +45,16 @@ const api = {
     resolveCheckpointMany: (ids: string[]): Promise<RunManyResult> => ipcRenderer.invoke('accounts:resolveCheckpointMany', ids),
     importFile: (): Promise<number> => ipcRenderer.invoke('accounts:import'),
     exportFile: (ids?: string[]): Promise<string | null> => ipcRenderer.invoke('accounts:export', ids),
-    runLongSession: (id: string, opts?: { weights?: Record<string, number>; delayMultiplier?: number }): Promise<LongSessionResult> =>
-      ipcRenderer.invoke('accounts:runLongSession', id, opts)
+    runLongSession: (id: string, opts?: { weights?: Record<string, number>; actionQueue?: string[]; delayMultiplier?: number; scriptDelayMin?: number; scriptDelayMax?: number }): Promise<LongSessionResult> =>
+      ipcRenderer.invoke('accounts:runLongSession', id, opts),
+    listDeleted: (): Promise<Account[]> => ipcRenderer.invoke('accounts:listDeleted'),
+    restoreFromTrash: (ids: string[]): Promise<boolean> => ipcRenderer.invoke('accounts:restoreFromTrash', ids),
+    permanentDelete: (ids: string[]): Promise<boolean> => ipcRenderer.invoke('accounts:permanentDelete', ids),
+    emptyTrash: (): Promise<boolean> => ipcRenderer.invoke('accounts:emptyTrash')
   },
   browser: {
     openContexts: (): Promise<string[]> => ipcRenderer.invoke('browser:openContexts'),
-    arrange: (cols?: number, rows?: number): Promise<boolean> => ipcRenderer.invoke('browser:arrange', cols, rows),
+    arrange: (opts?: { browserCols?: number; browserRows?: number; browserWinW?: number; browserWinH?: number; browserGap?: number; browserAutoArrange?: boolean }): Promise<boolean> => ipcRenderer.invoke('browser:arrange', opts),
     closeAll: (): Promise<number> => ipcRenderer.invoke('browser:closeAll'),
     stopAll: (): Promise<boolean> => ipcRenderer.invoke('browser:stopAll'),
     status: (): Promise<BrowserStatus> => ipcRenderer.invoke('browser:status'),

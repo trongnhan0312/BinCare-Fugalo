@@ -31,6 +31,7 @@ export function broadcast(channel: string, payload?: unknown): void {
 function buildSnapshot(): Snapshot {
   return {
     accounts: store.listAccounts(),
+    deletedAccounts: store.listDeletedAccounts(),
     proxies: store.listProxies(),
     logs: store.listLogs(),
     jobs: store.listJobs(),
@@ -178,6 +179,56 @@ async function runLogin(acc: Account): Promise<LoginResult> {
   return result
 }
 
+/** Đăng nhập xong → tự check live + quét thông tin (tên FB, bạn bè, 2FA, cookie mới). */
+async function runLoginAndCheck(acc: Account): Promise<LoginResult> {
+  const loginResult = await runLogin(acc)
+  // Đăng nhập thành công → chạy check live + quét thông tin ngay
+  if (loginResult.ok) {
+    store.addLog('info', `[${acc.name}] Đăng nhập thành công — đang kiểm tra trạng thái + quét thông tin...`, acc.id, acc.name)
+    const proxy = acc.proxyId ? store.getProxy(acc.proxyId) ?? null : null
+    const freshCookies = loginResult.cookies ?? acc.cookies
+    // Bước 1: Check live
+    const checkResult = await checkAccount({ ...acc, cookies: freshCookies }, proxy)
+    const cur = store.getAccount(acc.id)
+    if (cur) {
+      store.upsertAccount({
+        ...cur,
+        status: checkResult.status,
+        checkpointType: checkResult.status === 'checkpoint' ? checkResult.checkpointType ?? cur.checkpointType ?? '282' : null,
+        lastCheck: Date.now(),
+        error: checkResult.status !== 'live' ? checkResult.message : undefined
+      })
+    }
+    store.addLog(
+      checkResult.status === 'live' ? 'success' : 'warn',
+      `[${acc.name}] Sau đăng nhập: ${STATUS_MESSAGES[checkResult.status]} — ${checkResult.message}`,
+      acc.id,
+      acc.name
+    )
+    // Bước 2: Nếu live → quét thông tin (tên FB, bạn bè, 2FA) + cập nhật cookie phiên mới
+    if (checkResult.status === 'live') {
+      store.addLog('info', `[${acc.name}] Đang quét thông tin tài khoản + cập nhật cookie...`, acc.id, acc.name)
+      try {
+        const scanResult = await scanAccountInfo({ ...acc, cookies: freshCookies }, proxy)
+        if (scanResult.ok) {
+          store.addLog('success', `[${acc.name}] ${scanResult.message}`, acc.id, acc.name)
+        } else {
+          store.addLog('warn', `[${acc.name}] Quét thông tin: ${scanResult.message}`, acc.id, acc.name)
+        }
+      } catch (err) {
+        store.addLog('warn', `[${acc.name}] Lỗi quét thông tin: ${(err instanceof Error ? err.message : String(err)).slice(0, 100)}`, acc.id, acc.name)
+      }
+    }
+    // Trả về kết quả kết hợp
+    return {
+      ...loginResult,
+      status: checkResult.status,
+      message: `${loginResult.message} → ${STATUS_MESSAGES[checkResult.status]}`
+    }
+  }
+  return loginResult
+}
+
 export function registerIpc(): void {
   // Đẩy snapshot mới xuống giao diện khi danh sách cửa sổ trình duyệt đang giữ mở thay đổi
   onOpenContextsChange(() => pushSnapshot())
@@ -201,17 +252,20 @@ export function registerIpc(): void {
   ipcMain.handle('browser:openContexts', (): string[] => getOpenContextAccountIds())
 
   // Sắp xếp lại cửa sổ trình duyệt đang giữ mở thành lưới theo cài đặt.
-  // Có thể truyền cols/rows để áp dụng ngay tỉ lệ đang chọn (và lưu lại 2 thông số này).
-  ipcMain.handle('browser:arrange', (_e, cols?: unknown, rows?: unknown): boolean => {
-    const c = typeof cols === 'number' ? Math.max(1, Math.min(8, Math.round(cols))) : undefined
-    const r = typeof rows === 'number' ? Math.max(1, Math.min(6, Math.round(rows))) : undefined
-    if (c !== undefined || r !== undefined) {
-      store.updateSettings({
-        ...(c !== undefined ? { browserCols: c } : {}),
-        ...(r !== undefined ? { browserRows: r } : {})
-      })
+  // Nhận toàn bộ settings từ renderer để lưu + xếp ngay.
+  ipcMain.handle('browser:arrange', (_e, opts?: unknown): boolean => {
+    if (opts && typeof opts === 'object') {
+      const o = opts as Record<string, unknown>
+      const patch: Partial<import('./types').Settings> = {}
+      if (typeof o.browserCols === 'number') patch.browserCols = Math.max(1, Math.min(10, Math.round(o.browserCols)))
+      if (typeof o.browserRows === 'number') patch.browserRows = Math.max(1, Math.min(10, Math.round(o.browserRows)))
+      if (typeof o.browserWinW === 'number') patch.browserWinW = Math.max(300, Math.min(1920, Math.round(o.browserWinW)))
+      if (typeof o.browserWinH === 'number') patch.browserWinH = Math.max(200, Math.min(1080, Math.round(o.browserWinH)))
+      if (typeof o.browserGap === 'number') patch.browserGap = Math.max(2, Math.min(50, Math.round(o.browserGap)))
+      if (typeof o.browserAutoArrange === 'boolean') patch.browserAutoArrange = o.browserAutoArrange
+      if (Object.keys(patch).length > 0) store.updateSettings(patch)
     }
-    arrangeOpenContexts()
+    arrangeOpenContexts(true) // force=true: sắp xếp ngay kể cả khi tắt "Tự xếp lại"
     return true
   })
 
@@ -251,7 +305,27 @@ export function registerIpc(): void {
   })
 
   ipcMain.handle('accounts:remove', (_e, ids: string[]): boolean => {
-    store.removeAccounts(ids)
+    // Chuyển vào thùng rác thay vì xóa vĩnh viễn
+    store.moveToTrash(ids)
+    return true
+  })
+
+  ipcMain.handle('accounts:listDeleted', (): Account[] => {
+    return store.listDeletedAccounts()
+  })
+
+  ipcMain.handle('accounts:restoreFromTrash', (_e, ids: string[]): boolean => {
+    store.restoreFromTrash(ids)
+    return true
+  })
+
+  ipcMain.handle('accounts:permanentDelete', (_e, ids: string[]): boolean => {
+    store.permanentDelete(ids)
+    return true
+  })
+
+  ipcMain.handle('accounts:emptyTrash', (): boolean => {
+    store.emptyTrash()
     return true
   })
 
@@ -262,6 +336,33 @@ export function registerIpc(): void {
     }
     return true
   })
+
+  // Gán proxy ĐÃ LƯU (nhiều proxy) cho nhiều acc — phân bổ theo chế độ sequential/roundrobin/shared
+  ipcMain.handle(
+    'accounts:assignSavedProxies',
+    (
+      _e,
+      payload: { proxyIds: string[]; accountIds: string[]; mode?: 'sequential' | 'shared' | 'roundrobin' }
+    ): boolean => {
+      const { proxyIds, accountIds, mode = 'roundrobin' } = payload
+      if (proxyIds.length === 0 || accountIds.length === 0) return false
+      for (let i = 0; i < accountIds.length; i++) {
+        const acc = store.getAccount(accountIds[i])
+        if (!acc) continue
+        let proxyId: string | null = null
+        if (mode === 'shared') {
+          proxyId = proxyIds[0]
+        } else if (mode === 'roundrobin') {
+          proxyId = proxyIds[i % proxyIds.length]
+        } else {
+          // sequential: chỉ acc có proxy gán, acc thừa không được gán
+          proxyId = i < proxyIds.length ? proxyIds[i] : null
+        }
+        store.upsertAccount({ ...acc, proxyId })
+      }
+      return true
+    }
+  )
 
   // Gán proxy HÀNG LOẠT: dán danh sách proxy → lưu tất cả vào store → phân đều cho các acc đang chọn
   // theo chế độ 1 proxy / 1 acc (nếu proxy ít hơn acc thì dùng lại vòng tròn; chỉ 1 proxy thì tất cả
@@ -369,8 +470,23 @@ export function registerIpc(): void {
       filters: [{ name: 'Text', extensions: ['txt'] }]
     })
     if (res.canceled || !res.filePath) return null
+    // Loại bỏ acc trùng UID — ưu tiên giữ acc có nhiều thông tin nhất (email, 2FA, cookie...)
+    const uidGroups = new Map<string, typeof accounts>()
+    const noUid: typeof accounts = []
+    for (const a of accounts) {
+      if (!a.uid) { noUid.push(a); continue }
+      const g = uidGroups.get(a.uid)
+      if (g) g.push(a)
+      else uidGroups.set(a.uid, [a])
+    }
+    const unique = [...noUid]
+    for (const group of uidGroups.values()) {
+      if (group.length <= 1) { unique.push(group[0]); continue }
+      group.sort((a, b) => scoreAccount(b) - scoreAccount(a))
+      unique.push(group[0]) // Giữ acc điểm cao nhất
+    }
     // Xuất theo định dạng acc gốc (pipe-separated): uid|password|2fa|token|cookie|email|pass_email|backup_email
-    const lines: string[] = accounts.map((acc) => {
+    const lines: string[] = unique.map((acc) => {
       const cookieStr = acc.cookies.map((c) => `${c.name}=${c.value}`).join(';')
       return [
         acc.uid || '',
@@ -416,7 +532,7 @@ export function registerIpc(): void {
     resetStopAll()
     const acc = store.getAccount(id)
     if (!acc) return { ok: false, message: 'Không tìm thấy tài khoản' }
-    return runLogin(acc)
+    return runLoginAndCheck(acc)
   })
 
   // Đăng nhập hàng loạt song song (giới hạn bởi cài đặt concurrency trong withSlot)
@@ -432,7 +548,7 @@ export function registerIpc(): void {
     const total = accounts.length
     await Promise.all(
       accounts.map(async (acc) => {
-        const result = await runLogin(acc)
+        const result = await runLoginAndCheck(acc)
         done += 1
         if (result.ok) ok += 1
         broadcast('login-progress', {
@@ -463,13 +579,26 @@ export function registerIpc(): void {
     for (let i = 0; i < accounts.length; i++) {
       if (isStopRequested()) break
       const acc = accounts[i]
-      // Delay ngẫu nhiên 3-8s trước khi bắt đầu mỗi acc — tránh patterns detection
+      // Delay ngẫu nhiên 5-15s trước khi bắt đầu mỗi acc — tránh patterns detection
+      // Checkpoint cần delay dài hơn vì Facebook theo dõi pattern mở browser cùng lúc
       if (i > 0) {
-        const jitter = 3000 + Math.random() * 5000
+        const jitter = 5000 + Math.random() * 10000
         store.addLog('info', `[checkpoint] Chờ ${Math.round(jitter / 1000)}s trước acc tiếp theo (${done + 1}/${total})`)
         await new Promise((r) => setTimeout(r, jitter))
       }
       const proxy = acc.proxyId ? store.getProxy(acc.proxyId) ?? null : null
+      // ★ LOGIN TRƯỚC khi giải checkpoint — cookie có thể đã chết
+      if (acc.fbPassword && (acc.uid || acc.email)) {
+        store.addLog('info', `[${acc.name}] [checkpoint] Đang đăng nhập trước khi giải checkpoint...`, acc.id, acc.name)
+        const loginRes = await runLogin(acc)
+        if (loginRes.ok && loginRes.cookies?.length) {
+          // Cập nhật cookie mới vào acc để resolveCheckpoint dùng cookie tươi
+          acc = { ...acc, cookies: loginRes.cookies }
+          store.addLog('success', `[${acc.name}] [checkpoint] Đăng nhập thành công — cookie mới đã cập nhật`, acc.id, acc.name)
+        } else if (!loginRes.ok) {
+          store.addLog('warn', `[${acc.name}] [checkpoint] Đăng nhập thất bại: ${loginRes.message} — thử giải checkpoint với cookie cũ`, acc.id, acc.name)
+        }
+      }
       const result = await resolveCheckpoint(acc, proxy)
       persistCheckpointResult(acc.id, result)
       done += 1
@@ -780,7 +909,7 @@ export function registerIpc(): void {
 
 // ---------- Long Session ----------
 
-ipcMain.handle('accounts:runLongSession', async (_e, accountId: string, opts?: { weights?: Record<string, number>; delayMultiplier?: number }) => {
+ipcMain.handle('accounts:runLongSession', async (_e, accountId: string, opts?: { weights?: Record<string, number>; actionQueue?: string[]; delayMultiplier?: number; scriptDelayMin?: number; scriptDelayMax?: number }) => {
   resetStopAll() // Reset cờ dừng trước khi bắt đầu session mới
   const account = store.getAccount(accountId)
   if (!account) return { ok: false, message: 'Không tìm thấy tài khoản' }
@@ -789,7 +918,10 @@ ipcMain.handle('accounts:runLongSession', async (_e, accountId: string, opts?: {
     account,
     proxy,
     weights: opts?.weights,
-    delayMultiplier: opts?.delayMultiplier ?? 1.0
+    actionQueue: opts?.actionQueue,
+    delayMultiplier: opts?.delayMultiplier ?? 1.0,
+    scriptDelayMin: opts?.scriptDelayMin,
+    scriptDelayMax: opts?.scriptDelayMax
   })
   // Cập nhật trạng thái acc sau session
   if (result.ok && result.stats.actions > 0) {

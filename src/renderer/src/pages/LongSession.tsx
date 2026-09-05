@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from 'react'
+import { Fragment, useCallback, useMemo, useRef, useState } from 'react'
 import { Play, Plus, Square, X, Folder, FolderOpen, RotateCcw, Settings, Save, Trash2, Copy, Edit2, Check } from 'lucide-react'
 import { useApp } from '../store'
 import { PageHeader } from '../components/PageHeader'
@@ -13,27 +13,33 @@ interface ActionDef {
 }
 
 const ALL_ACTIONS: ActionDef[] = [
-  // Quản lý tài khoản
-  { name: 'feedScroll', label: 'Đọc bảng tin', emoji: '📰', group: 'Quản lý tài khoản', defaultDelay: 5000 },
-  { name: 'visitProfile', label: 'Ghé hồ sơ', emoji: '👤', group: 'Quản lý tài khoản', defaultDelay: 3000 },
-  { name: 'editProfile', label: 'Cập nhật thông tin', emoji: '✏️', group: 'Quản lý tài khoản', defaultDelay: 3000 },
-  { name: 'addStory', label: 'Đăng Story', emoji: '📖', group: 'Quản lý tài khoản', defaultDelay: 5000 },
-  // Tương tác với bạn bè
-  { name: 'like', label: 'Like bài viết', emoji: '❤️', group: 'Tương tác bạn bè', defaultDelay: 3000 },
-  { name: 'comment', label: 'Bình luận', emoji: '💬', group: 'Tương tác bạn bè', defaultDelay: 5000 },
-  { name: 'sharePost', label: 'Chia sẻ bài viết', emoji: '🔄', group: 'Tương tác bạn bè', defaultDelay: 4000 },
-  { name: 'viewStories', label: 'Xem Story', emoji: '👁️', group: 'Tương tác bạn bè', defaultDelay: 3000 },
-  { name: 'viewNotifications', label: 'Xem thông báo', emoji: '🔔', group: 'Tương tác bạn bè', defaultDelay: 2000 },
-  // Kết bạn & Nhóm
-  { name: 'addFriend', label: 'Kết bạn gợi ý', emoji: '👥', group: 'Kết bạn & Nhóm', defaultDelay: 4000 },
-  { name: 'searchFriend', label: 'Kết bạn theo từ khóa', emoji: '🔍', group: 'Kết bạn & Nhóm', defaultDelay: 5000 },
-  { name: 'acceptFriend', label: 'Xác nhận kết bạn', emoji: '🤝', group: 'Kết bạn & Nhóm', defaultDelay: 3000 },
-  { name: 'joinGroup', label: 'Tham gia nhóm', emoji: '🏘️', group: 'Kết bạn & Nhóm', defaultDelay: 4000 },
-  // Đăng bài & Page
-  { name: 'postStatus', label: 'Đăng bài viết', emoji: '📝', group: 'Đăng bài & Page', defaultDelay: 8000 },
-  { name: 'likePage', label: 'Like trang', emoji: '👍', group: 'Đăng bài & Page', defaultDelay: 3000 },
-  // Khác
-  { name: 'browseMarketplace', label: 'Marketplace', emoji: '🛒', group: 'Khác', defaultDelay: 5000 },
+  // 1. Tương tác Profile
+  { name: 'feedScroll', label: 'Lướt Newsfeed', emoji: '📰', group: '1. Tương tác Profile', defaultDelay: 5000 },
+  { name: 'viewNotifications', label: 'Đọc thông báo', emoji: '🔔', group: '1. Tương tác Profile', defaultDelay: 3000 },
+  { name: 'viewStories', label: 'Xem Story', emoji: '👁️', group: '1. Tương tác Profile', defaultDelay: 3000 },
+  { name: 'watchVideo', label: 'Xem Watch', emoji: '🎬', group: '1. Tương tác Profile', defaultDelay: 5000 },
+  { name: 'postStatus', label: 'Đăng bài cá nhân', emoji: '📝', group: '1. Tương tác Profile', defaultDelay: 8000 },
+  { name: 'editProfile', label: 'Đổi thông tin Profile', emoji: '✏️', group: '1. Tương tác Profile', defaultDelay: 5000 },
+  // 2. Tương tác Bạn bè & Messenger
+  { name: 'like', label: 'Like bài viết', emoji: '❤️', group: '2. Bạn bè & Messenger', defaultDelay: 3000 },
+  { name: 'comment', label: 'Bình luận', emoji: '💬', group: '2. Bạn bè & Messenger', defaultDelay: 5000 },
+  { name: 'sharePost', label: 'Chia sẻ bài viết', emoji: '🔄', group: '2. Bạn bè & Messenger', defaultDelay: 4000 },
+  { name: 'addFriend', label: 'Kết bạn gợi ý', emoji: '👥', group: '2. Bạn bè & Messenger', defaultDelay: 4000 },
+  { name: 'searchFriend', label: 'Kết bạn theo từ khóa', emoji: '🔍', group: '2. Bạn bè & Messenger', defaultDelay: 5000 },
+  { name: 'acceptFriend', label: 'Xác nhận kết bạn', emoji: '🤝', group: '2. Bạn bè & Messenger', defaultDelay: 3000 },
+  { name: 'unfriend', label: 'Hủy kết bạn', emoji: '🚫', group: '2. Bạn bè & Messenger', defaultDelay: 4000 },
+  { name: 'sendMessenger', label: 'Nhắn tin Messenger', emoji: '✉️', group: '2. Bạn bè & Messenger', defaultDelay: 5000 },
+  // 3. Hội nhóm
+  { name: 'joinGroup', label: 'Tham gia nhóm', emoji: '🏘️', group: '3. Hội nhóm', defaultDelay: 4000 },
+  { name: 'browseGroup', label: 'Lướt & Tương tác nhóm', emoji: '📋', group: '3. Hội nhóm', defaultDelay: 5000 },
+  { name: 'postInGroup', label: 'Đăng bài vào nhóm', emoji: '📮', group: '3. Hội nhóm', defaultDelay: 8000 },
+  // 4. Fanpage
+  { name: 'likePage', label: 'Like/Follow Page', emoji: '👍', group: '4. Fanpage', defaultDelay: 3000 },
+  { name: 'ratePage', label: 'Lướt & Đánh giá Page', emoji: '⭐', group: '4. Fanpage', defaultDelay: 5000 },
+  { name: 'messagePage', label: 'Nhắn tin Page', emoji: '💬', group: '4. Fanpage', defaultDelay: 4000 },
+  // 5. Marketplace (Facebook)
+  { name: 'browseMarketplace', label: 'Marketplace', emoji: '🛒', group: '5. Marketplace', defaultDelay: 5000 },
+  { name: 'addStory', label: 'Đăng Story', emoji: '📖', group: '1. Tương tác Profile', defaultDelay: 5000 },
 ]
 
 const GROUPS = [...new Set(ALL_ACTIONS.map((a) => a.group))]
@@ -74,6 +80,10 @@ interface Script {
   icon: string
   items: ScriptItem[]
   createdAt: number
+  /** Delay tối thiểu giữa mỗi thao tác (ms) — mặc định 15s */
+  scriptDelayMin: number
+  /** Delay tối đa giữa mỗi thao tác (ms) — mặc định 60s */
+  scriptDelayMax: number
 }
 
 let _scriptCounter = 0
@@ -83,141 +93,151 @@ function createScript(name: string, icon: string = '📋'): Script {
     name,
     icon,
     items: [],
-    createdAt: Date.now()
+    createdAt: Date.now(),
+    scriptDelayMin: 15000,
+    scriptDelayMax: 60000
   }
 }
 
-// Kịch bản mẫu
+// Helper: tạo script mẫu với scriptDelayMin/Max mặc định
+function ds(id: string, name: string, icon: string, items: ScriptItem[], delayMin = 15000, delayMax = 60000): Script {
+  return { id, name, icon, items, createdAt: Date.now(), scriptDelayMin: delayMin, scriptDelayMax: delayMax }
+}
+
+// Kịch bản mẫu — Nuôi nick chuyên nghiệp
 const DEFAULT_SCRIPTS: Script[] = [
-  {
-    id: 'script_default_1',
-    name: 'Đang gõ',
-    icon: '⌨️',
-    items: [makeItem('feedScroll'), makeItem('like'), makeItem('viewStories'), makeItem('comment')],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_2',
-    name: 'Kết bạn',
-    icon: '👥',
-    items: [makeItem('searchFriend'), makeItem('addFriend'), makeItem('acceptFriend')],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_3',
-    name: 'Ngày 1 - Login',
-    icon: '🔑',
-    items: [makeItem('feedScroll', 10000), makeItem('visitProfile')],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_4',
-    name: 'Nhập 2fa',
-    icon: '🔐',
-    items: [],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_5',
-    name: 'Ngày 3 - TT shop',
-    icon: '🛍️',
-    items: [makeItem('editProfile'), makeItem('addStory'), makeItem('postStatus')],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_6',
-    name: 'addmail',
-    icon: '📧',
-    items: [],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_7',
-    name: 'Chickpass',
-    icon: '✅',
-    items: [],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_8',
-    name: 'DivPhone',
-    icon: '📱',
-    items: [],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_9',
-    name: 'get2fa',
-    icon: '🔢',
-    items: [],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_10',
-    name: 'TTPage',
-    icon: '📄',
-    items: [makeItem('likePage'), makeItem('joinGroup')],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_11',
-    name: 'CheckPass',
-    icon: '🔍',
-    items: [],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_12',
-    name: 'ddPhone',
-    icon: '📲',
-    items: [],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_13',
-    name: 'TimTin Nhom Mua Ban',
-    icon: '🏷️',
-    items: [makeItem('joinGroup'), makeItem('feedScroll')],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_14',
-    name: 'Nuoi Nick Ngay 1',
-    icon: '🌱',
-    items: [makeItem('feedScroll', 8000), makeItem('like', 2), makeItem('viewStories'), makeItem('viewNotifications')],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_15',
-    name: '7 ngay tiep theo',
-    icon: '📅',
-    items: [makeItem('feedScroll', 5), makeItem('like', 3), makeItem('comment', 2), makeItem('addFriend'), makeItem('joinGroup')],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_16',
-    name: 'CheckAnhAV',
-    icon: '🖼️',
-    items: [],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_17',
-    name: 'LockProfile',
-    icon: '🔒',
-    items: [],
-    createdAt: Date.now()
-  },
-  {
-    id: 'script_default_18',
-    name: 'JenThom',
-    icon: '🌸',
-    items: [makeItem('addStory'), makeItem('postStatus')],
-    createdAt: Date.now()
-  },
+  // ===== KỊCH BẢN NUÔI NICK THEO NGÀY =====
+  ds('script_default_1', 'Ngày 1 - Login & Làm quen', '🔑', [
+    { ...makeItem('feedScroll', 10000), repeat: 2 },
+    { ...makeItem('viewNotifications', 3000), repeat: 1 },
+    { ...makeItem('viewStories', 4000), repeat: 1 },
+  ], 20000, 90000),
+  ds('script_default_2', 'Ngày 2 - Tương tác nhẹ', '🌱', [
+    { ...makeItem('feedScroll', 8000), repeat: 3 },
+    { ...makeItem('like', 4), repeat: 2 },
+    { ...makeItem('viewStories', 4000), repeat: 1 },
+    { ...makeItem('viewNotifications', 3000), repeat: 1 },
+    { ...makeItem('watchVideo', 5000), repeat: 1 },
+  ], 18000, 80000),
+  ds('script_default_3', 'Ngày 3 - Bình luận & Story', '💬', [
+    { ...makeItem('feedScroll', 7000), repeat: 3 },
+    { ...makeItem('like', 4), repeat: 3 },
+    { ...makeItem('comment', 5), repeat: 2 },
+    { ...makeItem('viewStories', 4000), repeat: 1 },
+    { ...makeItem('addStory', 5000), repeat: 1 },
+  ], 15000, 70000),
+  ds('script_default_4', 'Ngày 4 - Kết bạn & Nhóm', '👥', [
+    { ...makeItem('feedScroll', 6000), repeat: 2 },
+    { ...makeItem('like', 4), repeat: 2 },
+    { ...makeItem('comment', 5), repeat: 2 },
+    { ...makeItem('addFriend', 4), repeat: 1 },
+    { ...makeItem('acceptFriend', 3), repeat: 1 },
+    { ...makeItem('joinGroup', 4), repeat: 1 },
+  ], 15000, 65000),
+  ds('script_default_5', 'Ngày 5 - Đăng bài & Tương tác nhóm', '📝', [
+    { ...makeItem('feedScroll', 6000), repeat: 2 },
+    { ...makeItem('like', 4), repeat: 3 },
+    { ...makeItem('comment', 5), repeat: 3 },
+    { ...makeItem('postStatus', 8000), repeat: 1 },
+    { ...makeItem('browseGroup', 5), repeat: 1 },
+    { ...makeItem('addStory', 5000), repeat: 1 },
+  ], 12000, 60000),
+  ds('script_default_6', 'Ngày 6 - Hoạt động mạnh', '🔥', [
+    { ...makeItem('feedScroll', 5000), repeat: 3 },
+    { ...makeItem('like', 4), repeat: 4 },
+    { ...makeItem('comment', 5), repeat: 3 },
+    { ...makeItem('sharePost', 4), repeat: 1 },
+    { ...makeItem('addFriend', 4), repeat: 2 },
+    { ...makeItem('sendMessenger', 5), repeat: 1 },
+    { ...makeItem('browseGroup', 5), repeat: 1 },
+    { ...makeItem('postStatus', 8000), repeat: 1 },
+  ], 10000, 50000),
+  ds('script_default_7', 'Ngày 7 - Duy trì & ổn định', '📅', [
+    { ...makeItem('feedScroll', 5000), repeat: 4 },
+    { ...makeItem('like', 4), repeat: 3 },
+    { ...makeItem('comment', 5), repeat: 3 },
+    { ...makeItem('viewStories', 4000), repeat: 2 },
+    { ...makeItem('watchVideo', 5000), repeat: 2 },
+    { ...makeItem('addFriend', 4), repeat: 1 },
+    { ...makeItem('joinGroup', 4), repeat: 1 },
+    { ...makeItem('postStatus', 8000), repeat: 1 },
+    { ...makeItem('addStory', 5000), repeat: 1 },
+  ], 10000, 55000),
+  // ===== KỊCH BẢN CHUYÊN SÂU =====
+  ds('script_default_10', 'Nuôi Nick Toàn Diện', '🌟', [
+    { ...makeItem('feedScroll', 5000), repeat: 3 },
+    { ...makeItem('like', 4), repeat: 3 },
+    { ...makeItem('comment', 5), repeat: 2 },
+    { ...makeItem('viewStories', 4000), repeat: 2 },
+    { ...makeItem('watchVideo', 5000), repeat: 1 },
+    { ...makeItem('addFriend', 4), repeat: 1 },
+    { ...makeItem('acceptFriend', 3), repeat: 1 },
+    { ...makeItem('sendMessenger', 5), repeat: 1 },
+    { ...makeItem('joinGroup', 4), repeat: 1 },
+    { ...makeItem('browseGroup', 5), repeat: 1 },
+    { ...makeItem('postStatus', 8000), repeat: 1 },
+    { ...makeItem('addStory', 5000), repeat: 1 },
+    { ...makeItem('likePage', 3), repeat: 1 },
+    { ...makeItem('viewNotifications', 3000), repeat: 1 },
+  ], 8000, 45000),
+  ds('script_default_13', 'Kết bạn & Nhóm', '👥', [
+    { ...makeItem('feedScroll', 5000), repeat: 2 },
+    { ...makeItem('like', 4), repeat: 2 },
+    { ...makeItem('comment', 5), repeat: 1 },
+    { ...makeItem('addFriend', 4), repeat: 3 },
+    { ...makeItem('acceptFriend', 3), repeat: 1 },
+    { ...makeItem('joinGroup', 4), repeat: 2 },
+    { ...makeItem('browseGroup', 5), repeat: 1 },
+  ], 12000, 55000),
+  ds('script_default_14', 'Tạo nội dung', '📝', [
+    { ...makeItem('feedScroll', 5000), repeat: 2 },
+    { ...makeItem('like', 4), repeat: 2 },
+    { ...makeItem('comment', 5), repeat: 3 },
+    { ...makeItem('postStatus', 8000), repeat: 2 },
+    { ...makeItem('addStory', 5000), repeat: 2 },
+    { ...makeItem('sharePost', 4), repeat: 1 },
+  ], 12000, 55000),
+  ds('script_default_15', 'Xem Video & Marketplace', '🎬', [
+    { ...makeItem('feedScroll', 5000), repeat: 3 },
+    { ...makeItem('like', 4), repeat: 2 },
+    { ...makeItem('watchVideo', 5000), repeat: 3 },
+    { ...makeItem('browseMarketplace', 5), repeat: 2 },
+    { ...makeItem('comment', 5), repeat: 1 },
+    { ...makeItem('viewStories', 4000), repeat: 1 },
+  ], 15000, 70000),
+  ds('script_default_18', 'Fanpage & Nhóm', '📄', [
+    { ...makeItem('feedScroll', 5000), repeat: 2 },
+    { ...makeItem('like', 4), repeat: 1 },
+    { ...makeItem('likePage', 3), repeat: 2 },
+    { ...makeItem('ratePage', 5), repeat: 1 },
+    { ...makeItem('messagePage', 4), repeat: 1 },
+    { ...makeItem('joinGroup', 4), repeat: 2 },
+    { ...makeItem('browseGroup', 5), repeat: 1 },
+    { ...makeItem('postInGroup', 8), repeat: 1 },
+  ], 12000, 55000),
+  ds('script_default_11', 'Nhắn tin & Messenger', '✉️', [
+    { ...makeItem('feedScroll', 5000), repeat: 2 },
+    { ...makeItem('like', 4), repeat: 2 },
+    { ...makeItem('comment', 5), repeat: 2 },
+    { ...makeItem('sendMessenger', 5), repeat: 3 },
+    { ...makeItem('sharePost', 4), repeat: 1 },
+  ], 12000, 50000),
+  ds('script_default_12', 'Duy trì nick cũ (>2 tuần)', '♻️', [
+    { ...makeItem('feedScroll', 4000), repeat: 5 },
+    { ...makeItem('like', 3), repeat: 4 },
+    { ...makeItem('comment', 4), repeat: 3 },
+    { ...makeItem('viewStories', 3000), repeat: 2 },
+    { ...makeItem('watchVideo', 4000), repeat: 2 },
+    { ...makeItem('addFriend', 4), repeat: 2 },
+    { ...makeItem('acceptFriend', 3), repeat: 1 },
+    { ...makeItem('sendMessenger', 5), repeat: 2 },
+    { ...makeItem('browseGroup', 5), repeat: 2 },
+    { ...makeItem('postStatus', 8000), repeat: 1 },
+    { ...makeItem('addStory', 5000), repeat: 1 },
+  ], 8000, 40000),
 ]
 
-type Tab = 'comments' | 'friends' | 'pages'
+type Tab = 'comments' | 'friends' | 'pages' | 'groups' | 'external' | 'profile'
 
 // ---- Chế độ chạy ----
 type RunMode = 'solo' | 'small' | 'mass'
@@ -241,6 +261,350 @@ function autoDetectMode(count: number): RunMode {
   return 'mass'
 }
 
+/** Input样式 chung */
+const inpStyle: React.CSSProperties = { width: '100%', padding: '5px 8px', background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 4, color: 'var(--text)', fontSize: 12 }
+const lblStyle: React.CSSProperties = { fontSize: 11, fontWeight: 600, display: 'block', marginBottom: 3 }
+const descStyle: React.CSSProperties = { fontSize: 9, color: 'var(--text-faint)', marginBottom: 4 }
+const rowStyle: React.CSSProperties = { display: 'flex', gap: 8 }
+
+/** Panel cấu hình chi tiết khi chọn 1 thao tác từ popup */
+/** Helpers */
+const S = { inp: { width: '100%', padding: '5px 8px', background: 'var(--bg)', border: '1px solid var(--border)', borderRadius: 4, color: 'var(--text)', fontSize: 12 } as React.CSSProperties, lbl: { fontSize: 11, fontWeight: 600, display: 'block', marginBottom: 3 } as React.CSSProperties, desc: { fontSize: 9, color: 'var(--text-faint)', marginBottom: 4 } as React.CSSProperties, row: { display: 'flex', gap: 8 } as React.CSSProperties, rowWrap: { display: 'flex', gap: 8, flexWrap: 'wrap' as const } as React.CSSProperties }
+
+function NumInput({ v, set, min, max, step }: { v: number; set: (n: number) => void; min: number; max: number; step?: number }) {
+  return <input type='number' min={min} max={max} step={step ?? 1} value={v}
+    onChange={(e) => set(Math.max(min, Math.min(max, parseInt(e.target.value) || min)))}
+    style={S.inp} />
+}
+
+function TextInput({ value, onChange, rows, placeholder }: { value: string; onChange: (v: string) => void; rows?: number; placeholder?: string }) {
+  return <textarea className='textarea' rows={rows ?? 3} style={{ fontSize: 11 }} value={value} onChange={(e) => onChange(e.target.value)} placeholder={placeholder} />
+}
+
+function Toggle({ v, set, label }: { v: boolean; set: (b: boolean) => void; label: string }) {
+  return (
+    <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, cursor: 'pointer' }}>
+      <input type='checkbox' checked={v} onChange={(e) => set(e.target.checked)} />
+      {label}
+    </label>
+  )
+}
+
+/** Panel cấu hình chi tiết khi chọn 1 thao tác từ popup */
+function ConfigPanel({ action, onAdd, editMode }: { action: ActionDef; onAdd: (delay: number, repeat: number) => void; editMode?: boolean }) {
+  const [delay, setDelay] = useState(action.defaultDelay)
+  const [repeat, setRepeat] = useState(1)
+
+  // ---- Newsfeed / Like / Story / Watch ----
+  const [scrollCount, setScrollCount] = useState(8)
+  const [readTime, setReadTime] = useState(8)
+  const [likeRate, setLikeRate] = useState(30)
+  const [likeTypes, setLikeTypes] = useState('like,love')
+  const [skipAds, setSkipAds] = useState(true)
+  const [pauseOnVideo, setPauseOnVideo] = useState(false)
+
+  // ---- Comment ----
+  const [commentText, setCommentText] = useState('{Hay qua!|Dung roi ban!|Cam on nhe|Bai viet hay!}')
+  const [addEmoji, setAddEmoji] = useState(true)
+  const [commentLength, setCommentLength] = useState(50)
+
+  // ---- Friend ----
+  const [friendLimit, setFriendLimit] = useState(5)
+  const [friendDelay, setFriendDelay] = useState(45)
+  const [filterMutual, setFilterMutual] = useState(10)
+  const [filterAvatar, setFilterAvatar] = useState(true)
+  const [filterActive30d, setFilterActive30d] = useState(true)
+  const [friendMsgs, setFriendMsgs] = useState('{Xin chao, muon ket ban!|Minh thay minh co nhau so thich chung}')
+
+  // ---- Group ----
+  const [groupCount, setGroupCount] = useState(2)
+  const [groupDelay, setGroupDelay] = useState(60)
+  const [adminAnswers, setAdminAnswers] = useState('{Dong y noi quy|OK admin|Em dong y}')
+  const [groupLikeRate, setGroupLikeRate] = useState(30)
+  const [groupCommentRate, setGroupCommentRate] = useState(10)
+
+  // ---- External / Shop / News ----
+  const [siteList, setSiteList] = useState('dantri.com.vn\nvnexpress.net\nkenh14.vn')
+  const [siteTime, setSiteTime] = useState(120)
+  const [clickInternalLinks, setClickInternalLinks] = useState(true)
+  const [randomScroll, setRandomScroll] = useState(true)
+
+  // ---- Messenger ----
+  const [msgText, setMsgText] = useState('{Hello!|Xin chao ban!|Ban khoe khong?}')
+  const [typingSpeed, setTypingSpeed] = useState(80)
+  const [msgDelay, setMsgDelay] = useState(5)
+
+  // ---- Post / Story ----
+  const [postContent, setPostContent] = useState('{Chao buoi sang!|Ngay moi vui ve!}')
+  const [privacy, setPrivacy] = useState('friends')
+  const [addImage, setAddImage] = useState(false)
+  const [imageFolder, setImageFolder] = useState('')
+
+  // ---- Profile ----
+  const [avatarFolder2, setAvatarFolder2] = useState('')
+  const [bioText, setBioText] = useState('{Linh 99|Chuyen si le quan ao|Inbox tu van}')
+  const [changeName, setChangeName] = useState(false)
+  const [changeBio, setChangeBio] = useState(true)
+  const [changeAvatar, setChangeAvatar] = useState(true)
+  const [changeCover, setChangeCover] = useState(false)
+
+  // ---- Rate Page ----
+  const [rateCount, setRateCount] = useState(2)
+  const [rating, setRating] = useState(5)
+
+  // ---- YouTube ----
+  const [videoCount, setVideoCount] = useState(3)
+  const [watchTime, setWatchTime] = useState(10)
+
+  const extraConfig = (() => {
+    switch (action.name) {
+      case 'feedScroll':
+        return (<>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>📰 Số bài lướt</label><NumInput v={scrollCount} set={setScrollCount} min={3} max={20} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Đọc/bài (s)</label><div style={S.desc}>5-15s recommended</div><NumInput v={readTime} set={setReadTime} min={3} max={30} /></div>
+          </div>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>❤️ Tỷ lệ Like (%)</label><div style={S.desc}>20-40% — lướt 10 bài like 2-4</div><NumInput v={likeRate} set={setLikeRate} min={5} max={80} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>👍 Loại Like</label><div style={S.desc}>like,love,haha,wow,sad,angry</div><input style={S.inp} value={likeTypes} onChange={(e) => setLikeTypes(e.target.value)} /></div>
+          </div>
+          <Toggle v={skipAds} set={setSkipAds} label='🚫 Bỏ qua quảng cáo' />
+          <Toggle v={pauseOnVideo} set={setPauseOnVideo} label='⏸️ Dừng xem khi gặp video' />
+        </>)
+      case 'like':
+        return (<>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>❤️ Số like/lần</label><NumInput v={scrollCount} set={setScrollCount} min={1} max={20} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Delay/like (s)</label><NumInput v={readTime} set={setReadTime} min={3} max={20} /></div>
+          </div>
+          <div><label style={S.lbl}>👍 Loại Like</label><div style={S.desc}>like,love,haha,wow,sad,angry — random 1 loại</div><input style={S.inp} value={likeTypes} onChange={(e) => setLikeTypes(e.target.value)} /></div>
+        </>)
+      case 'comment':
+        return (<>
+          <div><label style={S.lbl}>💬 Bình luận mẫu (Spintax)</label><div style={S.desc}>Mỗi dòng 1 câu. Dùng {'{a|b|c}'} để random nội dung</div>
+            <TextInput value={commentText} onChange={setCommentText} rows={5} placeholder={'{Hay qua!|Dung roi ban!|Cam on nhe|Bai viet hay!}'} /></div>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>📏 Độ dài tối đa (ký tự)</label><NumInput v={commentLength} set={setCommentLength} min={10} max={200} /></div>
+          </div>
+          <Toggle v={addEmoji} set={setAddEmoji} label='😊 Thêm emoji ngẫu nhiên cuối câu' />
+        </>)
+      case 'viewStories':
+        return (<>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>👁️ Số Story xem</label><NumInput v={scrollCount} set={setScrollCount} min={1} max={15} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Xem/Story (s)</label><NumInput v={readTime} set={setReadTime} min={3} max={15} /></div>
+          </div>
+        </>)
+      case 'watchVideo':
+        return (<>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>🎬 Số video xem</label><NumInput v={videoCount} set={setVideoCount} min={1} max={10} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Xem/video (s)</label><div style={S.desc}>5-15s recommended</div><NumInput v={watchTime} set={setWatchTime} min={3} max={60} /></div>
+          </div>
+          <Toggle v={pauseOnVideo} set={setPauseOnVideo} label='❤️ Like video ngẫu nhiên (30%)' />
+        </>)
+      case 'addFriend':
+        return (<>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>👥 Số kết bạn/ngày</label><div style={S.desc}>Nick mới: 3-5 | Nick già ({'>'}2 tuần): 10-20</div><NumInput v={friendLimit} set={setFriendLimit} min={1} max={30} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Delay/giữa (s)</label><div style={S.desc}>30-60s recommended</div><NumInput v={friendDelay} set={setFriendDelay} min={15} max={120} /></div>
+          </div>
+          <div style={{ padding: '6px 0', borderTop: '1px solid var(--border)', borderBottom: '1px solid var(--border)', margin: '4px 0' }}>
+            <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--accent)', marginBottom: 4 }}>🔍 Bộ lọc (nên bật)</div>
+            <div style={S.rowWrap}>
+              <div style={{ flex: 1, minWidth: 120 }}><label style={S.lbl}>Bạn chung tối thiểu</label><NumInput v={filterMutual} set={setFilterMutual} min={0} max={50} /></div>
+              <div style={{ flex: 1, minWidth: 120 }}><Toggle v={filterAvatar} set={setFilterAvatar} label=' Có Avatar' /></div>
+              <div style={{ flex: 1, minWidth: 120 }}><Toggle v={filterActive30d} set={setFilterActive30d} label=' Hoạt động ≤30 ngày' /></div>
+            </div>
+          </div>
+          <div><label style={S.lbl}>✉️ Lời nhắn kết bạn (Spintax)</label><div style={S.desc}>Mỗi dòng 1 lời, random khi gửi</div>
+            <TextInput value={friendMsgs} onChange={setFriendMsgs} rows={3} placeholder={'{Xin chao, muon ket ban!}'} /></div>
+        </>)
+      case 'searchFriend':
+        return (<>
+          <div><label style={S.lbl}>🔍 Từ khóa tìm bạn</label><div style={S.desc}>Mỗi dòng 1 từ khóa. VD: Hà Nội, 25 tuổi, IT developer</div>
+            <TextInput value={friendMsgs} onChange={setFriendMsgs} rows={4} placeholder={'Ha Noi\n25 tuoi\nIT developer\nMarketing'} /></div>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>👥 Limit/ngày</label><NumInput v={friendLimit} set={setFriendLimit} min={1} max={30} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Delay (s)</label><NumInput v={friendDelay} set={setFriendDelay} min={15} max={120} /></div>
+          </div>
+          <Toggle v={filterAvatar} set={setFilterAvatar} label='🔍 Chỉ kết bạn nick có Avatar' />
+          <Toggle v={filterActive30d} set={setFilterActive30d} label='📅 Chỉ nick hoạt động ≤30 ngày' />
+        </>)
+      case 'acceptFriend':
+        return (<>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>🤝 Số lời mời chấp nhận/lần</label><NumInput v={scrollCount} set={setScrollCount} min={1} max={20} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Delay/giữa (s)</label><NumInput v={readTime} set={setReadTime} min={3} max={15} /></div>
+          </div>
+        </>)
+      case 'joinGroup':
+        return (<>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>🏘️ Số nhóm/ngày</label><div style={S.desc}>1-3 nhóm/ngày recommended</div><NumInput v={groupCount} set={setGroupCount} min={1} max={5} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Delay/giữa (s)</label><div style={S.desc}>45-90s recommended</div><NumInput v={groupDelay} set={setGroupDelay} min={30} max={120} /></div>
+          </div>
+          <div><label style={S.lbl}>💬 Trả lời câu hỏi Admin (Spintax)</label><div style={S.desc}>Dùng {'{a|b|c}'} để random câu trả lời khi Group yêu cầu</div>
+            <TextInput value={adminAnswers} onChange={setAdminAnswers} rows={3} placeholder={'{Dong y noi quy|OK admin|Em dong y}'} /></div>
+        </>)
+      case 'browseGroup':
+        return (<>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>📋 Bài xem/nhóm</label><NumInput v={scrollCount} set={setScrollCount} min={2} max={10} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Delay/bài (s)</label><div style={S.desc}>10-20s recommended</div><NumInput v={readTime} set={setReadTime} min={5} max={30} /></div>
+          </div>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>❤️ Like rate (%)</label><NumInput v={groupLikeRate} set={setGroupLikeRate} min={10} max={60} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>💬 Comment rate (%)</label><NumInput v={groupCommentRate} set={setGroupCommentRate} min={0} max={30} /></div>
+          </div>
+        </>)
+      case 'postInGroup':
+        return (<>
+          <div><label style={S.lbl}>📮 Bài viết vào nhóm (Spintax)</label><div style={S.desc}>Mỗi dòng 1 bài, random khi đăng</div>
+            <TextInput value={postContent} onChange={setPostContent} rows={4} placeholder={'{Chao moi nguoi!|Minh vua tham gia nhom!}'} /></div>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>🔄 Số nhóm đăng</label><NumInput v={groupCount} set={setGroupCount} min={1} max={5} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Delay/giữa (s)</label><NumInput v={groupDelay} set={setGroupDelay} min={30} max={120} /></div>
+          </div>
+        </>)
+      case 'sendMessenger':
+        return (<>
+          <div><label style={S.lbl}>✉️ Tin nhắn mẫu (Spintax)</label><div style={S.desc}>Mỗi dòng 1 tin, random khi gửi. Dùng {'{a|b|c}'}</div>
+            <TextInput value={msgText} onChange={setMsgText} rows={4} placeholder={'{Hello!|Xin chao ban!|Ban khoe khong?}'} /></div>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⌨️ Tốc độ gõ (ms/ký tự)</label><NumInput v={typingSpeed} set={setTypingSpeed} min={20} max={200} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Delay/giữa tin (s)</label><NumInput v={msgDelay} set={setMsgDelay} min={1} max={30} /></div>
+          </div>
+        </>)
+      case 'unfriend':
+        return (<>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>🚫 Số unfriend/lần</label><NumInput v={scrollCount} set={setScrollCount} min={1} max={10} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Delay/giữa (s)</label><NumInput v={readTime} set={setReadTime} min={3} max={15} /></div>
+          </div>
+        </>)
+      case 'postStatus':
+        return (<>
+          <div><label style={S.lbl}>📝 Nội dung bài viết (Spintax)</label><div style={S.desc}>Mỗi dòng 1 bài, random khi đăng. Dùng {'{a|b|c}'}</div>
+            <TextInput value={postContent} onChange={setPostContent} rows={5} placeholder={'{Chao buoi sang!|Ngay moi vui ve!|Hay lam viec hoc tap nhe!}'} /></div>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>🔒 Quyền riêng tư</label>
+              <select style={S.inp} value={privacy} onChange={(e) => setPrivacy(e.target.value)}>
+                <option value='public'>🌍 Công khai</option>
+                <option value='friends'>👥 Bạn bè</option>
+                <option value='private'>🔒 Chỉ mình tôi</option>
+              </select>
+            </div>
+          </div>
+          <Toggle v={addImage} set={setAddImage} label='🖼️ Thêm hình ảnh' />
+          {addImage && <div><label style={S.lbl}>📁 Thư mục ảnh</label><input style={S.inp} value={imageFolder} onChange={(e) => setImageFolder(e.target.value)} placeholder='VD: C:\\\\Photos\\\\posts' /></div>}
+        </>)
+      case 'sharePost':
+        return (<>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>🔄 Số share/lần</label><NumInput v={scrollCount} set={setScrollCount} min={1} max={5} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Delay/share (s)</label><NumInput v={readTime} set={setReadTime} min={5} max={20} /></div>
+          </div>
+          <div><label style={S.lbl}>💬 Lời chia sẻ (Spintax)</label>
+            <TextInput value={postContent} onChange={setPostContent} rows={2} placeholder={'{Hay qua!|Chia se hay!}'} /></div>
+        </>)
+      case 'addStory':
+        return (<>
+          <Toggle v={addImage} set={setAddImage} label='🖼️ Thêm ảnh/video' />
+          {addImage && <div><label style={S.lbl}>📁 Thư mục ảnh</label><input style={S.inp} value={imageFolder} onChange={(e) => setImageFolder(e.target.value)} placeholder='VD: C:\\\\Photos\\\\stories' /></div>}
+        </>)
+      case 'editProfile':
+        return (<>
+          <div style={{ padding: '4px 0', borderBottom: '1px solid var(--border)', marginBottom: 6 }}>
+            <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--accent)', marginBottom: 4 }}>📋 Chọn thông tin cần thay đổi</div>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+              <Toggle v={changeAvatar} set={setChangeAvatar} label='🖼️ Đổi Avatar' />
+              <Toggle v={changeCover} set={setChangeCover} label='🎨 Đổi Cover/ảnh bìa' />
+              <Toggle v={changeBio} set={setChangeBio} label='✏️ Đổi Bio/Tiểu sử' />
+              <Toggle v={changeName} set={setChangeName} label='👤 Đổi tên hiển thị' />
+            </div>
+          </div>
+          {(changeAvatar || changeCover) && <div><label style={S.lbl}>📁 Thư mục ảnh</label><div style={S.desc}>Ảnh Avatar và Cover taken từ đây. Tự tránh trùng.</div><input style={S.inp} value={avatarFolder2} onChange={(e) => setAvatarFolder2(e.target.value)} placeholder='VD: C:\\\\Photos\\\\profile' /></div>}
+          {changeBio && <div><label style={S.lbl}>✏️ Bio mẫu (Spintax)</label><div style={S.desc}>Mỗi dòng 1 bio, random khi cập nhật</div>
+            <TextInput value={bioText} onChange={setBioText} rows={3} placeholder={'{Linh 99|Chuyen si le quan ao|Inbox tu van}'} /></div>}
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Delay giữa các thay đổi (s)</label><NumInput v={readTime} set={setReadTime} min={15} max={120} /></div>
+          </div>
+        </>)
+      case 'likePage':
+        return (<>
+          <div><label style={S.lbl}>👍 Link trang cần Like/Follow</label><div style={S.desc}>Mỗi dòng 1 link Facebook Page</div>
+            <TextInput value={siteList} onChange={setSiteList} rows={5} placeholder={'https://www.facebook.com/cocacola\nhttps://www.facebook.com/foody.vn'} /></div>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>🔄 Số Page/lần</label><NumInput v={scrollCount} set={setScrollCount} min={1} max={10} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Delay/Page (s)</label><NumInput v={readTime} set={setReadTime} min={3} max={15} /></div>
+          </div>
+          <Toggle v={filterActive30d} set={setFilterActive30d} label='📅 Chỉ Follow Page active ≤30 ngày' />
+        </>)
+      case 'ratePage':
+        return (<>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⭐ Số Page đánh giá</label><NumInput v={rateCount} set={setRateCount} min={1} max={5} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⭐ Số sao</label>
+              <select style={S.inp} value={rating} onChange={(e) => setRating(parseInt(e.target.value))}>
+                <option value={5}>⭐⭐⭐⭐⭐ 5 sao</option>
+                <option value={4}>⭐⭐⭐⭐ 4 sao</option>
+                <option value={3}>⭐⭐⭐ 3 sao</option>
+              </select>
+            </div>
+          </div>
+          <div><label style={S.lbl}>💬 Nhận xét (Spintax)</label>
+            <TextInput value={postContent} onChange={setPostContent} rows={2} placeholder={'{Rat tot!|Dich vu hai lich!|San pham chat luong!}'} /></div>
+        </>)
+      case 'messagePage':
+        return (<>
+          <div><label style={S.lbl}>💬 Tin nhắn gửi Page (Spintax)</label><div style={S.desc}>Mô phỏng hành vi người mua hàng hỏi giá/sản phẩm</div>
+            <TextInput value={msgText} onChange={setMsgText} rows={4} placeholder={'{Xin chao! Muon tim hieu san pham}|{Cho minh hoi gia!|Co giam gia khong?}'} /></div>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Delay/gửi (s)</label><NumInput v={msgDelay} set={setMsgDelay} min={3} max={30} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>🔄 Số Page nhắn</label><NumInput v={scrollCount} set={setScrollCount} min={1} max={5} /></div>
+          </div>
+        </>)
+      case 'viewNotifications':
+        return (<>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>🔔 Số thông báo xem</label><NumInput v={scrollCount} set={setScrollCount} min={3} max={15} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Delay/xem (s)</label><NumInput v={readTime} set={setReadTime} min={2} max={10} /></div>
+          </div>
+        </>)
+      case 'browseMarketplace':
+        return (<>
+          <div style={S.row}>
+            <div style={{ flex: 1 }}><label style={S.lbl}>🛒 Sản phẩm xem</label><NumInput v={scrollCount} set={setScrollCount} min={2} max={10} /></div>
+            <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Delay/sản phẩm (s)</label><NumInput v={readTime} set={setReadTime} min={5} max={20} /></div>
+          </div>
+          <Toggle v={clickInternalLinks} set={setClickInternalLinks} label='🔗 Click vào sản phẩm ngẫu nhiên' />
+        </>)
+      default:
+        return null
+    }
+  })()
+
+  return (
+    <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+      <div style={{ fontSize: 11, color: 'var(--text-dim)' }}>
+        Cấu hình <b>{action.emoji} {action.label}</b>
+      </div>
+      {extraConfig}
+      <hr style={{ border: 'none', borderTop: '1px solid var(--border)', margin: '4px 0' }} />
+      <div style={{ fontSize: 10, fontWeight: 600, color: 'var(--text-faint)', marginBottom: 2 }}>⚙️ Tham số chung</div>
+      <div style={S.row}>
+        <div style={{ flex: 1 }}><label style={S.lbl}>⏱️ Delay (ms)</label><div style={S.desc}>Delay ngẫu nhiên khi thực hiện</div><NumInput v={delay} set={setDelay} min={1000} max={120000} step={500} /></div>
+        <div style={{ flex: 1 }}><label style={S.lbl}>🔄 Lặp lại</label><div style={S.desc}>Số lần lặp thao tác này</div><NumInput v={repeat} set={setRepeat} min={1} max={99} /></div>
+      </div>
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end', paddingTop: 4 }}>
+        <button className='btn btn-sm' onClick={() => onAdd(action.defaultDelay, 1)}>⚡ Nhanh</button>
+        <button className='btn btn-sm btn-primary' onClick={() => onAdd(delay, repeat)}><Plus size={12} /> {editMode ? 'Cập nhật' : 'Thêm vào kịch bản'}</button>
+      </div>
+    </div>
+  )
+}
+
 export function LongSessionPage(): JSX.Element {
   const accounts = useApp((s) => s.accounts)
   const folders = useApp((s) => s.folders)
@@ -252,6 +616,14 @@ export function LongSessionPage(): JSX.Element {
   const [selectedScriptId, setSelectedScriptId] = useState<string>(scripts[0]?.id ?? '')
   const [editingScriptId, setEditingScriptId] = useState<string | null>(null)
   const [editingScriptName, setEditingScriptName] = useState('')
+  const mainFlexRef = useRef<HTMLDivElement>(null)
+
+  /** Scroll sang panel phải (thư viện hành động) */
+  const scrollToActions = useCallback(() => {
+    const flex = mainFlexRef.current
+    if (!flex) return
+    flex.scrollTo({ left: flex.scrollWidth, behavior: 'smooth' })
+  }, [])
 
   const selectedScript = scripts.find((s) => s.id === selectedScriptId) ?? scripts[0]
   const scriptItems = selectedScript?.items ?? []
@@ -281,9 +653,18 @@ export function LongSessionPage(): JSX.Element {
     if (!src) return
     const dup = createScript(`${src.name} (Bản sao)`, src.icon)
     dup.items = src.items.map((item) => ({ ...item, id: `si_${++_itemId}_${Date.now()}` }))
+    dup.scriptDelayMin = src.scriptDelayMin
+    dup.scriptDelayMax = src.scriptDelayMax
     setScripts([...scripts, dup])
     setSelectedScriptId(dup.id)
   }
+
+  // ---- Hiển thị panel hành động ----
+  const [showActionLib, setShowActionLib] = useState(true)
+  // ---- Modal thêm thao tác ----
+  const [showAddModal, setShowAddModal] = useState(false)
+  const [configuringAction, setConfiguringAction] = useState<ActionDef | null>(null)
+  const [editingItemId, setEditingItemId] = useState<string | null>(null)
 
   // ---- Chọn acc ----
   const [selected, setSelected] = useState<Set<string>>(new Set())
@@ -334,11 +715,25 @@ export function LongSessionPage(): JSX.Element {
 
   // ---- Config tabs ----
   const [tab, setTab] = useState<Tab>('comments')
-  const [commentPool, setCommentPool] = useState<string[]>(settings.commentPool ?? [])
+  const [commentPool, setCommentPool] = useState<string[]>(settings.commentPool ?? ['Bai viet hay qua!', 'Dung roi ban!', 'Hay qua!', 'Thanks ban!'])
   const [friendKeywords, setFriendKeywords] = useState<string[]>(settings.friendKeywords ?? [])
   const [friendMessages, setFriendMessages] = useState<string[]>(settings.friendMessages ?? [])
   const [pageLinks, setPageLinks] = useState<string[]>(settings.pageLinks ?? [])
   const [clearBrowserData, setClearBrowserData] = useState(settings.clearBrowserData ?? false)
+  // Config mới — Groups
+  const [groupAdminAnswers, setGroupAdminAnswers] = useState<string[]>(settings.groupAdminAnswers ?? ['Toi dong y noi quy', 'Dong y', 'OK admin', 'Em dong y'])
+  const [groupJoinPerDay, setGroupJoinPerDay] = useState(settings.groupJoinPerDay ?? 2)
+  // Config mới — External browsing
+  const [externalSites, setExternalSites] = useState<string[]>(settings.externalSites ?? ['dantri.com.vn', 'vnexpress.net', 'kenh14.vn', 'shopee.vn', 'youtube.com'])
+  const [externalTimePerSite, setExternalTimePerSite] = useState(settings.externalTimePerSite ?? 120)
+  // Config mới — Profile setup
+  const [avatarFolder, setAvatarFolder] = useState(settings.avatarFolder ?? '')
+  const [bioList, setBioList] = useState<string[]>(settings.bioList ?? [])
+  // Config mới — Friend limits
+  const [friendLimitNew, setFriendLimitNew] = useState(settings.friendLimitNew ?? 5)
+  const [friendLimitAged, setFriendLimitAged] = useState(settings.friendLimitAged ?? 15)
+  const [friendDelayMin, setFriendDelayMin] = useState(settings.friendDelayMin ?? 30)
+  const [friendDelayMax, setFriendDelayMax] = useState(settings.friendDelayMax ?? 60)
 
   // ---- Running ----
   const [running, setRunning] = useState(false)
@@ -349,36 +744,64 @@ export function LongSessionPage(): JSX.Element {
       friendKeywords: friendKeywords.map((s) => s.trim()).filter(Boolean),
       friendMessages: friendMessages.map((s) => s.trim()).filter(Boolean),
       pageLinks: pageLinks.map((s) => s.trim()).filter(Boolean),
-      clearBrowserData
+      clearBrowserData,
+      groupAdminAnswers: groupAdminAnswers.map((s) => s.trim()).filter(Boolean),
+      groupJoinPerDay,
+      externalSites: externalSites.map((s) => s.trim()).filter(Boolean),
+      externalTimePerSite,
+      avatarFolder,
+      bioList: bioList.map((s) => s.trim()).filter(Boolean),
+      friendLimitNew, friendLimitAged, friendDelayMin, friendDelayMax
     })
     notify('success', 'Đã lưu cấu hình')
   }
 
-  const buildWeights = (): Record<string, number> => {
-    const counts: Record<string, number> = {}
-    scriptItems.filter((s) => s.enabled).forEach((s) => {
-      const adjustedRepeat = Math.max(1, Math.round(s.repeat * effectiveConfig.repeatMultiplier))
-      counts[s.actionName] = (counts[s.actionName] || 0) + adjustedRepeat
+  /** Fisher-Yates shuffle */
+  const shuffle = <T,>(arr: T[]): T[] => {
+    const a = [...arr]
+    for (let i = a.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1))
+      ;[a[i], a[j]] = [a[j], a[i]]
+    }
+    return a
+  }
+
+  /**
+   * Xây dựng hàng đợi thao tác đã shuffle.
+   * Mỗi item trong script lặp lại `repeat` lần, rồi shuffle toàn bộ.
+   * randomOrder=true → item này luôn được random vị trí; false → giữ nguyên thứ tự gốc
+   * nhưng vẫn trộn chung với các item randomOrder=true.
+   */
+  const buildActionQueue = (): string[] => {
+    const enabledItems = scriptItems.filter((s) => s.enabled)
+    if (enabledItems.length === 0) return []
+    const queue: string[] = []
+    enabledItems.forEach((item) => {
+      const repeat = Math.max(1, Math.round(item.repeat * effectiveConfig.repeatMultiplier))
+      for (let i = 0; i < repeat; i++) queue.push(item.actionName)
     })
-    const total = Object.values(counts).reduce((a, b) => a + b, 0) || 1
-    const w: Record<string, number> = {}
-    Object.entries(counts).forEach(([k, v]) => { w[k] = Math.round((v / total) * 100) })
-    return w
+    return shuffle(queue)
   }
 
   const startSession = async (): Promise<void> => {
     if (selected.size === 0) { notify('warn', 'Chưa chọn tài khoản nào'); return }
-    if (scriptItems.filter((s) => s.enabled).length === 0) { notify('warn', 'Chưa có thao tác nào được bật'); return }
+    const enabledItems = scriptItems.filter((s) => s.enabled)
+    if (enabledItems.length === 0) { notify('warn', 'Chưa có thao tác nào được bật'); return }
     try { await saveConfig() } catch { /* ignore */ }
-    const weights = buildWeights()
-    if (Object.keys(weights).length === 0) { notify('warn', 'Không có hành động nào được chọn'); return }
-    notify('info', `${effectiveConfig.icon} Bắt đầu: ${selectedScript?.name} — ${Object.keys(weights).length} hành động × ${effectiveConfig.repeatMultiplier} lặp cho ${selected.size} acc`)
+    // Tạo 1 queue mẫu để đếm số thao tác
+    const sampleQueue = buildActionQueue()
+    if (sampleQueue.length === 0) { notify('warn', 'Không có hành động nào được chọn'); return }
+    const uniqueActions = new Set(sampleQueue).size
+    notify('info', `${effectiveConfig.icon} Bắt đầu: ${selectedScript?.name} — ${uniqueActions} loại hành động, ${sampleQueue.length} thao tác/queue × ${selected.size} acc (mỗi acc random thứ tự riêng)`)
     setRunning(true)
     try {
       await Promise.all([...selected].map((id) =>
         window.api.accounts.runLongSession(id, {
-          weights,
-          delayMultiplier: effectiveConfig.delayMultiplier
+          actionQueue: buildActionQueue(), // Mỗi acc tạo queue shuffle riêng
+          weights: undefined, // Không dùng weights nữa — dùng actionQueue
+          delayMultiplier: effectiveConfig.delayMultiplier,
+          scriptDelayMin: selectedScript?.scriptDelayMin,
+          scriptDelayMax: selectedScript?.scriptDelayMax
         }).catch((e) => {
           console.error(`Long session error for ${id}:`, e)
           notify('error', `Lỗi session ${id}: ${(e instanceof Error ? e.message : String(e)).slice(0, 100)}`)
@@ -431,7 +854,7 @@ export function LongSessionPage(): JSX.Element {
         }
       />
 
-      <div style={{ display: 'flex', gap: 12, height: 'calc(100vh - 140px)' }}>
+      <div ref={mainFlexRef} style={{ display: 'flex', gap: 12, height: 'calc(100vh - 140px)', overflowX: 'auto' }}>
         {/* ===== TRÁI: Danh sách kịch bản ===== */}
         <div style={{ width: 200, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
           {/* Header */}
@@ -564,11 +987,7 @@ export function LongSessionPage(): JSX.Element {
                 <span style={{ fontSize: 11, color: 'var(--text-faint)' }}>({scriptItems.length} thao tác)</span>
               </div>
               <div style={{ display: 'flex', gap: 4 }}>
-                <button className='btn btn-sm btn-primary' onClick={() => {
-                  // Scroll to action library
-                  const el = document.querySelector('[data-action-library]')
-                  el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                }}>
+                <button className='btn btn-sm btn-primary' onClick={() => setShowAddModal(true)}>
                   <Plus size={12} /> Thêm thao tác
                 </button>
                 <button className='btn btn-sm' onClick={() => {
@@ -580,6 +999,36 @@ export function LongSessionPage(): JSX.Element {
                 </button>
               </div>
             </div>
+            {/* Delay ngẫu nhiên giữa mỗi thao tác */}
+            {selectedScript && (
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
+                <span style={{ fontSize: 11, fontWeight: 600, color: 'var(--text-dim)', whiteSpace: 'nowrap' }}>⏱️ Delay giữa thao tác:</span>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  <span style={{ fontSize: 10, color: 'var(--text-faint)' }}>Từ</span>
+                  <input type='number' min={1} max={300} step={1}
+                    value={Math.round((selectedScript.scriptDelayMin ?? 15000) / 1000)}
+                    style={{ width: 42, fontSize: 12, padding: '3px 6px', background: 'var(--bg)', border: '1px solid var(--border-strong)', borderRadius: 4, color: 'var(--amber)', textAlign: 'center' }}
+                    onChange={(e) => {
+                      const sec = Math.max(1, Math.min(300, parseInt(e.target.value) || 1))
+                      updateScript(selectedScript.id, { scriptDelayMin: sec * 1000 })
+                    }}
+                  />
+                  <span style={{ fontSize: 10, color: 'var(--text-faint)' }}>s →</span>
+                  <input type='number' min={1} max={300} step={1}
+                    value={Math.round((selectedScript.scriptDelayMax ?? 60000) / 1000)}
+                    style={{ width: 42, fontSize: 12, padding: '3px 6px', background: 'var(--bg)', border: '1px solid var(--border-strong)', borderRadius: 4, color: 'var(--amber)', textAlign: 'center' }}
+                    onChange={(e) => {
+                      const sec = Math.max(1, Math.min(300, parseInt(e.target.value) || 1))
+                      updateScript(selectedScript.id, { scriptDelayMax: sec * 1000 })
+                    }}
+                  />
+                  <span style={{ fontSize: 10, color: 'var(--text-faint)' }}>s</span>
+                </div>
+                <span style={{ fontSize: 10, color: 'var(--text-faint)', fontStyle: 'italic' }}>
+                  Random delay thực tế mỗi thao tác: {Math.round((selectedScript.scriptDelayMin ?? 15000) / 1000)}–{Math.round((selectedScript.scriptDelayMax ?? 60000) / 1000)}s
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Danh sách thao tác */}
@@ -631,18 +1080,39 @@ export function LongSessionPage(): JSX.Element {
                         />
                         <span style={{ fontSize: 11, color: 'var(--text-dim)' }}>ms</span>
                       </div>
+                      {/* Random order toggle */}
+                      <button
+                        style={{
+                          display: 'flex', alignItems: 'center', gap: 3,
+                          padding: '4px 8px', borderRadius: 8, cursor: 'pointer', border: 'none',
+                          fontSize: 11, fontWeight: 500, transition: 'all 0.15s',
+                          background: item.randomOrder ? 'rgba(168,85,247,0.2)' : 'rgba(255,255,255,0.05)',
+                          color: item.randomOrder ? '#c084fc' : 'var(--text-faint)',
+                          opacity: item.randomOrder ? 1 : 0.6
+                        }}
+                        onClick={() => updateItem(idx, { randomOrder: !item.randomOrder })}
+                        title={item.randomOrder ? '🎲 Đang chạy ngẫu nhiên — click để tắt' : '🎲 Bật chạy ngẫu nhiên'}
+                      >🎲</button>
                     </div>
 
                     {/* Nút cài đặt + xóa */}
                     <div style={{ display: 'flex', gap: 2, flexShrink: 0 }}>
                       <button style={{
-                        background: settingsOpen === item.id ? 'rgba(99,102,241,0.15)' : 'none',
-                        border: settingsOpen === item.id ? '1px solid var(--accent)' : '1px solid transparent',
-                        cursor: 'pointer', padding: '3px 5px', color: settingsOpen === item.id ? 'var(--accent)' : 'var(--text-faint)',
-                        fontSize: 12, borderRadius: 4
+                        background: 'none',
+                        border: '1px solid transparent',
+                        cursor: 'pointer', padding: '3px 5px', color: 'var(--text-faint)',
+                        fontSize: 12, borderRadius: 4, transition: 'all 0.15s'
                       }}
+                        onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(99,102,241,0.15)'; e.currentTarget.style.borderColor = 'var(--accent)'; e.currentTarget.style.color = 'var(--accent)' }}
+                        onMouseLeave={(e) => { e.currentTarget.style.background = 'none'; e.currentTarget.style.borderColor = 'transparent'; e.currentTarget.style.color = 'var(--text-faint)' }}
                         title='Cài đặt chi tiết'
-                        onClick={() => setSettingsOpen(settingsOpen === item.id ? null : item.id)}
+                        onClick={() => {
+                          const def = ALL_ACTIONS.find((a) => a.name === item.actionName)
+                          if (def) {
+                            setEditingItemId(item.id)
+                            setConfiguringAction(def)
+                          }
+                        }}
                       >⚙️</button>
                       <button style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 4, color: 'var(--text-faint)', fontSize: 12 }}
                         title='Xóa'
@@ -689,9 +1159,9 @@ export function LongSessionPage(): JSX.Element {
                             <input type='checkbox' checked={item.skipIfDone ?? false} onChange={(e) => updateItem(idx, { skipIfDone: e.target.checked })} />
                             Bỏ qua nếu đã chạy
                           </label>
-                          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, cursor: 'pointer', color: 'var(--text-dim)' }}>
+                          <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11, cursor: 'pointer', color: item.randomOrder ? '#c084fc' : 'var(--text-dim)' }}>
                             <input type='checkbox' checked={item.randomOrder ?? false} onChange={(e) => updateItem(idx, { randomOrder: e.target.checked })} />
-                            Chạy ngẫu nhiên
+                            🎲 Random thứ tự thực hiện
                           </label>
                         </div>
                       </div>
@@ -712,11 +1182,7 @@ export function LongSessionPage(): JSX.Element {
                 <div style={{ fontSize: 32, marginBottom: 8 }}>📋</div>
                 <div style={{ fontSize: 14, fontWeight: 600, color: 'var(--text)', marginBottom: 4 }}>Kịch bản trống</div>
                 <div style={{ fontSize: 12, color: 'var(--text-dim)', marginBottom: 12 }}>Thêm thao tác từ thư viện bên phải</div>
-                <button className='btn btn-primary' onClick={() => {
-                  // Focus vào panel hành động
-                  const el = document.querySelector('[data-action-library]')
-                  el?.scrollIntoView({ behavior: 'smooth', block: 'center' })
-                }}>
+                <button className='btn btn-primary' onClick={() => setShowAddModal(true)}>
                   <Plus size={14} /> Thêm thao tác ngay
                 </button>
               </div>
@@ -754,132 +1220,74 @@ export function LongSessionPage(): JSX.Element {
           </div>
         </div>
 
-        {/* ===== PHẢI: Thư viện hành động + Config ===== */}
-        <div style={{ width: 280, flexShrink: 0, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {/* Tabs */}
-          <div className='card' style={{ padding: 0 }}>
-            <div style={{ display: 'flex', gap: 0, borderBottom: '1px solid var(--border)' }}>
-              {([
-                { key: 'actions' as string, label: '➕ Hành động' },
-                { key: 'comments' as Tab, label: '💬' },
-                { key: 'friends' as Tab, label: '👥' },
-                { key: 'pages' as Tab, label: '👍' }
-              ]).map((t) => (
-                <button key={t.key}
-                  style={{
-                    flex: 1, padding: '8px 4px', fontSize: 11, fontWeight: 500,
-                    background: tab === t.key || (t.key === 'actions' && !['comments', 'friends', 'pages'].includes(tab)) ? 'rgba(99,102,241,0.1)' : 'transparent',
-                    border: 'none', borderBottom: (tab === t.key || (t.key === 'actions' && !['comments', 'friends', 'pages'].includes(tab))) ? '2px solid var(--accent)' : '2px solid transparent',
-                    cursor: 'pointer', color: 'var(--text)'
-                  }}
-                  onClick={() => setTab(t.key === 'actions' ? 'comments' : t.key as Tab)}
-                >{t.label}</button>
-              ))}
-            </div>
-          </div>
+      </div>
 
-          {/* Thư viện hành động */}
-          {!['comments', 'friends', 'pages'].includes(tab) ? (
-            <div data-action-library className='card' style={{ flex: 1, overflow: 'auto', padding: 8 }}>
+      {/* ===== MODAL CHỌN THAO TÁC ===== */}
+      {showAddModal && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.6)' }} onClick={() => setShowAddModal(false)}>
+          <div style={{ background: 'var(--panel-strong)', border: '1px solid var(--border)', borderRadius: 12, width: 520, maxHeight: '80vh', display: 'flex', flexDirection: 'column' }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <b style={{ fontSize: 14 }}>➕ Chọn thao tác để thêm</b>
+              <button className='btn btn-sm' onClick={() => setShowAddModal(false)}><X size={14} /></button>
+            </div>
+            <div style={{ flex: 1, overflow: 'auto', padding: 12 }}>
               {GROUPS.map((group) => (
-                <div key={group} style={{ marginBottom: 12 }}>
-                  <div style={{ fontSize: 10, fontWeight: 700, color: 'var(--accent)', textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 6, paddingBottom: 4, borderBottom: '1px solid var(--border)' }}>{group}</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4 }}>
+                <div key={group} style={{ marginBottom: 14 }}>
+                  <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--accent)', textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 6, paddingBottom: 4, borderBottom: '1px solid var(--border)' }}>{group}</div>
+                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
                     {actionByGroup[group]?.map((a) => (
                       <button key={a.name}
-                        style={{
-                          display: 'flex', alignItems: 'center', gap: 6,
-                          padding: '6px 8px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border)',
-                          borderRadius: 6, cursor: 'pointer', fontSize: 11, textAlign: 'left',
-                          color: 'var(--text)', transition: 'all 0.15s'
-                        }}
+                        style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border)', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left', color: 'var(--text)', transition: 'all 0.15s' }}
                         onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(99,102,241,0.15)'; e.currentTarget.style.borderColor = 'var(--accent)' }}
                         onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.03)'; e.currentTarget.style.borderColor = 'var(--border)' }}
-                        onClick={() => addItem(a.name)}
+                        onClick={() => { setShowAddModal(false); setConfiguringAction(a) }}
                         title={`Thêm ${a.label}`}
                       >
-                        <span style={{ fontSize: 14 }}>{a.emoji}</span>
-                        <span style={{ fontWeight: 500 }}>{a.label}</span>
+                        <span style={{ fontSize: 18 }}>{a.emoji}</span>
+                        <span style={{ fontWeight: 600 }}>{a.label}</span>
                       </button>
                     ))}
                   </div>
                 </div>
               ))}
             </div>
-          ) : (
-            <div className='card' style={{ flex: 1, overflow: 'auto', padding: 12 }}>
-              {tab === 'comments' && (
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, display: 'block', marginBottom: 4 }}>💬 Bình luận mẫu</label>
-                  <div style={{ fontSize: 10, color: 'var(--text-faint)', marginBottom: 6 }}>Mỗi dòng 1 câu</div>
-                  <textarea className='textarea' rows={10} value={commentPool.join('\n')} onChange={(e) => setCommentPool(e.target.value.split('\n'))}
-                    placeholder={'Bài viết rất hay!\nThông tin hữu ích quá\nChúc bạn ngày tốt lành!'} />
-                  <button className='btn btn-sm btn-primary' style={{ marginTop: 6, width: '100%' }} onClick={() => void saveConfig()}>💾 Lưu</button>
-                </div>
-              )}
-              {tab === 'friends' && (
-                <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                  <div>
-                    <label style={{ fontSize: 12, fontWeight: 600, display: 'block', marginBottom: 4 }}>🔍 Từ khóa tìm bạn</label>
-                    <div style={{ fontSize: 10, color: 'var(--text-faint)', marginBottom: 6 }}>Mỗi dòng 1 từ</div>
-                    <textarea className='textarea' rows={5} value={friendKeywords.join('\n')} onChange={(e) => setFriendKeywords(e.target.value.split('\n'))}
-                      placeholder={'Hà Nội\n25 tuổi\ndại học\nIT developer'} />
-                  </div>
-                  <div>
-                    <label style={{ fontSize: 12, fontWeight: 600, display: 'block', marginBottom: 4 }}>✉️ Lời nhắn kết bạn</label>
-                    <div style={{ fontSize: 10, color: 'var(--text-faint)', marginBottom: 6 }}>Mỗi dòng 1 lời, chọn ngẫu nhiên</div>
-                    <textarea className='textarea' rows={4} value={friendMessages.join('\n')} onChange={(e) => setFriendMessages(e.target.value.split('\n'))}
-                      placeholder={'Xin chào, mình muốn kết bạn!\nMình thấy mình có nhiều sở thích chung'} />
-                  </div>
-                  <button className='btn btn-sm btn-primary' onClick={() => void saveConfig()}>💾 Lưu</button>
-                </div>
-              )}
-              {tab === 'pages' && (
-                <div>
-                  <label style={{ fontSize: 12, fontWeight: 600, display: 'block', marginBottom: 4 }}>👍 Link trang cần like</label>
-                  <div style={{ fontSize: 10, color: 'var(--text-faint)', marginBottom: 6 }}>Mỗi dòng 1 link</div>
-                  <textarea className='textarea' rows={10} value={pageLinks.join('\n')} onChange={(e) => setPageLinks(e.target.value.split('\n'))}
-                    placeholder={'https://www.facebook.com/cocacola\nhttps://www.facebook.com/foody.vn'} />
-                  <button className='btn btn-sm btn-primary' style={{ marginTop: 6, width: '100%' }} onClick={() => void saveConfig()}>💾 Lưu</button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* Cài đặt */}
-          <div className='card' style={{ padding: 10 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginBottom: 8 }}>
-              <Settings size={12} />
-              <b style={{ fontSize: 11 }}>Cài đặt</b>
-            </div>
-            <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 11, cursor: 'pointer', padding: '6px 8px', background: 'rgba(255,255,255,0.04)', borderRadius: 6, border: '1px solid var(--border)' }}>
-              <input type='checkbox' checked={clearBrowserData} onChange={(e) => setClearBrowserData(e.target.checked)} />
-              <div>
-                <div>🧹 Xóa lịch sử tự động</div>
-                <div style={{ fontSize: 9, color: 'var(--text-faint)' }}>Xóa cookies/cache trước mỗi session</div>
-              </div>
-            </label>
           </div>
+        </div>
+      )}
 
-          {/* Tóm tắt */}
-          <div className='card' style={{ padding: 10, background: 'rgba(99,102,241,0.08)' }}>
-            <b style={{ fontSize: 11 }}>📊 Tóm tắt</b>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 4, marginTop: 6 }}>
-              {[
-                { label: 'Kịch bản', value: selectedScript?.name ?? '-', color: 'var(--accent)' },
-                { label: 'Thao tác', value: `${scriptItems.filter((s) => s.enabled).length}/${scriptItems.length}`, color: '#3b82f6' },
-                { label: 'Tài khoản', value: `${selected.size}/${accounts.length}`, color: '#10b981' },
-                { label: 'Chế độ', value: `${effectiveConfig.icon} ${effectiveMode}`, color: autoMode ? 'var(--green)' : 'var(--accent)' }
-              ].map((s) => (
-                <div key={s.label} style={{ fontSize: 10, padding: '3px 5px', background: 'rgba(255,255,255,0.04)', borderRadius: 4, border: '1px solid var(--border)' }}>
-                  <div style={{ color: 'var(--text-faint)', fontSize: 9 }}>{s.label}</div>
-                  <div style={{ fontWeight: 600, color: s.color }}>{s.value}</div>
-                </div>
-              ))}
+      {/* ===== MODAL CẤU HÌNH THAO TÁC ===== */}
+      {configuringAction && (
+        <div style={{ position: 'fixed', inset: 0, zIndex: 1001, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.6)' }} onClick={() => { setConfiguringAction(null); setEditingItemId(null) }}>           <div style={{ background: 'var(--panel-strong)', border: '1px solid var(--border)', borderRadius: 12, width: 460, maxHeight: '80vh', overflow: 'auto', padding: 0 }} onClick={(e) => e.stopPropagation()}>
+            <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <span style={{ fontSize: 20 }}>{configuringAction.emoji}</span>
+                <b style={{ fontSize: 14 }}>{editingItemId ? 'Chỉnh sửa' : 'Thêm'} {configuringAction.label}</b>
+              </div>
+              <button className='btn btn-sm' onClick={() => { setConfiguringAction(null); setEditingItemId(null) }}><X size={14} /></button>
+            </div>
+            <div style={{ padding: 16 }}>
+              <ConfigPanel action={configuringAction} editMode={!!editingItemId} onAdd={(delay, repeat) => {
+                if (!selectedScript) return
+                if (editingItemId) {
+                  // EDIT mode — cập nhật item hiện tại
+                  const items = scriptItems.map((it) => it.id === editingItemId ? { ...it, delay, repeat } : it)
+                  updateScriptItems(selectedScript.id, items)
+                  notify('success', `Đã cập nhật ${configuringAction.label}`)
+                } else {
+                  // ADD mode — thêm item mới
+                  const item = makeItem(configuringAction.name)
+                  item.delay = delay
+                  item.repeat = repeat
+                  updateScriptItems(selectedScript.id, [...scriptItems, item])
+                  notify('success', `Đã thêm ${configuringAction.label}`)
+                }
+                setConfiguringAction(null)
+                setEditingItemId(null)
+              }} />
             </div>
           </div>
         </div>
-      </div>
+      )}
 
       {/* Running indicator */}
       {running && (

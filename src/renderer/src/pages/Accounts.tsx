@@ -154,6 +154,7 @@ export function Accounts(): JSX.Element {
   })
   const [editAcc, setEditAcc] = useState<Account | null>(null)
   const [confirmRemove, setConfirmRemove] = useState(false)
+  const [confirmDedup, setConfirmDedup] = useState(false)
   const [testingIds, setTestingIds] = useState<Set<string>>(new Set())
   const [loginIds, setLoginIds] = useState<Set<string>>(new Set())
   const [batchLogging, setBatchLogging] = useState(false)
@@ -643,6 +644,61 @@ export function Accounts(): JSX.Element {
       notify('success', `Đã xóa ${selected.size} tài khoản`)
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Xóa thất bại')
+    }
+  }
+
+  // Tìm và xóa các tài khoản có UID bị trùng
+  // Ưu tiên giữ lại acc có nhiều thông tin nhất (email, 2FA, cookie, password...)
+  const doRemoveDuplicates = async (): Promise<void> => {
+    // Đánh giá "giá trị" của 1 acc: càng có nhiều thông tin → điểm càng cao → được giữ lại
+    const scoreAccount = (a: Account): number => {
+      let s = 0
+      if (a.cookies?.length) s += 10       // Có cookie phiên
+      if (a.fbPassword) s += 8              // Có mật khẩu FB
+      if (a.twoFaSecret) s += 6             // Có key 2FA
+      if (a.email) s += 5                   // Có email
+      if (a.emailPassword) s += 3           // Có mật khẩu email
+      if (a.token) s += 4                   // Có token
+      if (a.status === 'live') s += 7       // Acc đang live
+      if (a.fbName) s += 2                  // Có tên FB (đã quét info)
+      if (a.friends && a.friends > 0) s += 2 // Có số bạn bè
+      return s
+    }
+
+    // Nhóm acc theo UID
+    const uidGroups = new Map<string, Account[]>()
+    for (const acc of accounts) {
+      if (!acc.uid) continue
+      const group = uidGroups.get(acc.uid)
+      if (group) group.push(acc)
+      else uidGroups.set(acc.uid, [acc])
+    }
+
+    const duplicateIds: string[] = []
+    let keptCount = 0
+    for (const group of uidGroups.values()) {
+      if (group.length <= 1) continue // Chỉ 1 acc → không trùng
+      // Sắp xếp giảm dần theo điểm → acc đầu tiên là acc "giá trị nhất"
+      group.sort((a, b) => scoreAccount(b) - scoreAccount(a))
+      // Giữ lại acc đầu tiên (điểm cao nhất), xóa phần còn lại
+      for (let i = 1; i < group.length; i++) {
+        duplicateIds.push(group[i].id)
+      }
+      keptCount++
+    }
+
+    if (duplicateIds.length === 0) {
+      notify('info', 'Không có tài khoản trùng UID')
+      setConfirmDedup(false)
+      return
+    }
+    try {
+      await window.api.accounts.remove(duplicateIds)
+      setSelected(new Set())
+      setConfirmDedup(false)
+      notify('success', `Đã xóa ${duplicateIds.length} tài khoản trùng UID (giữ lại ${keptCount} acc có nhiều thông tin nhất)`)
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Xóa trùng thất bại')
     }
   }
 
@@ -1610,6 +1666,14 @@ export function Accounts(): JSX.Element {
         onCancel={() => setConfirmRemove(false)}
       />
       <ConfirmDialog
+        open={confirmDedup}
+        title="Xóa trùng UID"
+        message={`Tìm tài khoản trùng UID, ưu tiên giữ lại acc có nhiều thông tin nhất (cookie, mật khẩu, 2FA, email...). Hành động này không thể hoàn tác.`}
+        confirmLabel="Xóa trùng"
+        onConfirm={() => void doRemoveDuplicates()}
+        onCancel={() => setConfirmDedup(false)}
+      />
+      <ConfirmDialog
         open={confirmRemoveFolder !== null}
         title="Xóa thư mục"
         message={`Bạn chắc chắn muốn xóa thư mục "${confirmRemoveFolder ? folderName(confirmRemoveFolder) : ''}"? Các tài khoản trong thư mục sẽ được giữ lại và chuyển thành chưa xếp thư mục.`}
@@ -1711,6 +1775,9 @@ export function Accounts(): JSX.Element {
             <Copy size={14} /> Toàn bộ (uid|pass|2fa|token|cookie|...)
           </button>
           <div className="context-menu-sep" />
+          <button className="context-menu-item" onClick={() => runMenuAction(() => setConfirmDedup(true))}>
+            <Copy size={14} /> Xóa trùng UID
+          </button>
           <button className="context-menu-item danger" onClick={() => runMenuAction(() => setConfirmRemove(true))}>
             <Trash2 size={14} /> Xóa
           </button>
@@ -2042,6 +2109,8 @@ function AssignProxyModal({
   const [mode, setMode] = useState<'paste' | 'saved'>('paste')
   const [text, setText] = useState('')
   const [proxyId, setProxyId] = useState('')
+  const [savedProxyIds, setSavedProxyIds] = useState<Set<string>>(new Set())
+  const [savedAssignMode, setSavedAssignMode] = useState<'sequential' | 'shared' | 'roundrobin'>('roundrobin')
   const [assignMode, setAssignMode] = useState<'sequential' | 'shared' | 'roundrobin'>('sequential')
   const [accountsPerProxy, setAccountsPerProxy] = useState(5)
   // Đang tự kiểm tra sống/chết các proxy vừa gán (hiện spinner + dòng trạng thái)
@@ -2081,10 +2150,19 @@ function AssignProxyModal({
             : 'Không có tài khoản nào được gán proxy'
         )
         testIds = res.proxyIds
+      } else if (mode === 'saved' && savedProxyIds.size > 1) {
+        // Nhiều proxy đã lưu được chọn → phân bổ theo chế độ
+        const pIds = [...savedProxyIds]
+        await window.api.accounts.assignSavedProxies({ proxyIds: pIds, accountIds: ids, mode: savedAssignMode })
+        const modeLabel = savedAssignMode === 'shared' ? 'dùng chung' : savedAssignMode === 'roundrobin' ? 'vòng tròn' : 'tuần tự'
+        notify('success', `Đã gán ${pIds.length} proxy (${modeLabel}) cho ${ids.length} tài khoản`)
+        testIds = pIds
       } else {
-        await window.api.accounts.setProxy(ids, proxyId || null)
-        notify('success', `Đã gán proxy cho ${ids.length} tài khoản`)
-        if (proxyId) testIds = [proxyId]
+        // 1 proxy hoặc không chọn proxy → gán 1 proxy cho tất cả (hoặc gỡ)
+        const singleId = mode === 'saved' ? (proxyId || [...savedProxyIds][0] || '') : proxyId
+        await window.api.accounts.setProxy(ids, singleId || null)
+        notify('success', singleId ? `Đã gán proxy cho ${ids.length} tài khoản` : `Đã gỡ proxy khỏi ${ids.length} tài khoản`)
+        if (singleId) testIds = [singleId]
       }
       // Tự động kiểm tra proxy vừa gán để biết proxy nào sống/chết
       if (testIds.length > 0) {
@@ -2103,6 +2181,7 @@ function AssignProxyModal({
       }
       setText('')
       setProxyId('')
+      setSavedProxyIds(new Set())
       onDone()
       onClose()
     } catch (err) {
@@ -2125,7 +2204,7 @@ function AssignProxyModal({
             className="btn btn-primary"
             onClick={() => void submit()}
             disabled={testing}
-            title={mode === 'saved' && !proxyId ? 'Chọn "— Không dùng proxy —" để gỡ proxy khỏi các acc đang chọn' : undefined}
+            title={mode === 'saved' && !proxyId && savedProxyIds.size === 0 ? 'Chọn proxy để gán, hoặc để trống để gỡ proxy khỏi các acc đang chọn' : undefined}
           >
             {testing ? (
               <span className="spinner" />
@@ -2136,7 +2215,9 @@ function AssignProxyModal({
               ? 'Đang kiểm tra proxy...'
               : mode === 'paste'
                 ? `Lưu ${parsed.length || ''} proxy & gán (${assignMode === 'shared' ? 'dùng chung' : assignMode === 'roundrobin' ? 'vòng tròn' : 'tuần tự'}) cho ${ids.length} acc`
-                : `Gán proxy cho ${ids.length} acc`}
+                : savedProxyIds.size > 1
+                  ? `Gán ${savedProxyIds.size} proxy (${savedAssignMode === 'shared' ? 'dùng chung' : savedAssignMode === 'roundrobin' ? 'vòng tròn' : 'tuần tự'}) cho ${ids.length} acc`
+                  : `Gán proxy cho ${ids.length} acc`}
           </button>
         </>
       }
@@ -2162,7 +2243,7 @@ function AssignProxyModal({
         <button
           className={`btn btn-sm ${mode === 'saved' ? 'btn-primary' : ''}`}
           onClick={() => setMode('saved')}
-          title="Chọn 1 proxy đã lưu để dùng chung cho tất cả acc đang chọn"
+          title="Chọn nhiều proxy đã lưu để phân bổ cho các acc đang chọn"
         >
           <Globe size={13} /> Chọn proxy đã lưu
         </button>
@@ -2215,16 +2296,97 @@ function AssignProxyModal({
         </div>
       ) : (
         <div className="field">
-          <label>Chọn proxy</label>
-          <select className="select" value={proxyId} onChange={(e) => setProxyId(e.target.value)}>
-            <option value="">— Không dùng proxy —</option>
+          <label style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+            <span>Chọn proxy ({savedProxyIds.size}/{proxies.length})</span>
+            <span style={{ display: 'flex', gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ fontSize: 11, padding: '2px 8px' }}
+                onClick={() => setSavedProxyIds(new Set(proxies.map(p => p.id)))}
+              >
+                Chọn tất cả
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                style={{ fontSize: 11, padding: '2px 8px' }}
+                onClick={() => setSavedProxyIds(new Set())}
+              >
+                Bỏ chọn
+              </button>
+            </span>
+          </label>
+          <div style={{ border: '1px solid #e5e7eb', borderRadius: 6, maxHeight: 180, overflowY: 'auto', background: '#fafafa' }}>
+            {/* Checkbox gỡ proxy */}
+            <label
+              style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', cursor: 'pointer', borderBottom: '1px solid #eee', fontSize: 12 }}
+            >
+              <input
+                type="checkbox"
+                checked={proxyId === '' && savedProxyIds.size === 0}
+                onChange={() => { setProxyId(''); setSavedProxyIds(new Set()) }}
+              />
+              <span style={{ color: '#888' }}>— Không dùng proxy — (Gỡ proxy khỏi acc)</span>
+            </label>
             {proxies.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.host}:{p.port} · {p.protocol.toUpperCase()} {p.status === 'ok' ? `✓ ${p.latencyMs}ms` : ''}
-              </option>
+              <label
+                key={p.id}
+                style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 10px', cursor: 'pointer', borderBottom: '1px solid #f0f0f0', fontSize: 12 }}
+              >
+                <input
+                  type="checkbox"
+                  checked={savedProxyIds.has(p.id)}
+                  onChange={() => {
+                    setProxyId('')
+                    setSavedProxyIds(prev => {
+                      const next = new Set(prev)
+                      if (next.has(p.id)) next.delete(p.id)
+                      else next.add(p.id)
+                      return next
+                    })
+                  }}
+                />
+                <span style={{ flex: 1 }}>
+                  <span style={{ fontFamily: 'monospace' }}>{p.host}:{p.port}</span>
+                  <span style={{ color: '#888', marginLeft: 6 }}>{p.protocol.toUpperCase()}</span>
+                  {p.status === 'ok' && <span style={{ color: '#22c55e', marginLeft: 4 }}>✓ {p.latencyMs}ms</span>}
+                  {p.status === 'fail' && <span style={{ color: '#ef4444', marginLeft: 4 }}>✗</span>}
+                </span>
+              </label>
             ))}
-          </select>
+          </div>
           {proxies.length === 0 && <span className="hint">Bạn chưa có proxy nào — dùng chế độ "Dán danh sách proxy" để thêm mới.</span>}
+
+          {/* Chọn chế độ phân bổ khi nhiều proxy được chọn */}
+          {savedProxyIds.size > 1 && (
+            <div style={{ marginTop: 12, padding: '10px 12px', background: '#f8fafc', border: '1px solid #e5e7eb', borderRadius: 6 }}>
+              <label style={{ fontSize: 12, fontWeight: 600, display: 'block', marginBottom: 8 }}>📦 Chế độ phân bổ {savedProxyIds.size} proxy cho {ids.length} tài khoản:</label>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: savedAssignMode === 'roundrobin' ? '#eff6ff' : 'transparent' }}>
+                  <input type="radio" name="savedAssignMode" checked={savedAssignMode === 'roundrobin'} onChange={() => setSavedAssignMode('roundrobin')} />
+                  <div>
+                    <b>Vòng tròn</b> (Mặc định)
+                    <div style={{ fontSize: 11, color: '#888' }}>Proxy lặp lại khi hết — mỗi acc có IP riêng, proxy nào cũng được dùng</div>
+                  </div>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: savedAssignMode === 'sequential' ? '#eff6ff' : 'transparent' }}>
+                  <input type="radio" name="savedAssignMode" checked={savedAssignMode === 'sequential'} onChange={() => setSavedAssignMode('sequential')} />
+                  <div>
+                    <b>Tuần tự</b>
+                    <div style={{ fontSize: 11, color: '#888' }}>Mỗi acc 1 proxy riêng — proxy hết thì acc còn lại không được gán</div>
+                  </div>
+                </label>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: savedAssignMode === 'shared' ? '#eff6ff' : 'transparent' }}>
+                  <input type="radio" name="savedAssignMode" checked={savedAssignMode === 'shared'} onChange={() => setSavedAssignMode('shared')} />
+                  <div>
+                    <b>Dùng chung</b>
+                    <div style={{ fontSize: 11, color: '#888' }}>Tất cả acc dùng proxy đầu tiên trong danh sách đã chọn</div>
+                  </div>
+                </label>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </Modal>

@@ -53,7 +53,7 @@ export function SettingsPage(): JSX.Element {
   const save = async (): Promise<void> => {
     try {
       await window.api.settings.update({
-        concurrency: Math.max(1, Math.min(20, form.concurrency || 1)),
+        concurrency: Math.max(1, Math.min(60, form.concurrency || 1)),
         headless: form.headless,
         autoDownloadBrowser: form.autoDownloadBrowser,
         actionDelayMin: Math.max(1, form.actionDelayMin || 1),
@@ -70,8 +70,12 @@ export function SettingsPage(): JSX.Element {
         manualCaptcha: form.manualCaptcha,
         manualCaptchaTimeoutMin: Math.max(1, Math.min(15, form.manualCaptchaTimeoutMin || 3)),
         checkpointBrowserFallback: form.checkpointBrowserFallback,
-        browserCols: Math.max(1, Math.min(8, form.browserCols || 3)),
-        browserRows: Math.max(1, Math.min(6, form.browserRows || 2))
+        browserCols: Math.max(1, Math.min(10, form.browserCols || 3)),
+        browserRows: Math.max(1, Math.min(10, form.browserRows || 2)),
+        browserWinW: Math.max(300, Math.min(1920, form.browserWinW || 480)),
+        browserWinH: Math.max(200, Math.min(1080, form.browserWinH || 320)),
+        browserGap: Math.max(2, Math.min(50, form.browserGap ?? 4)),
+        browserAutoArrange: form.browserAutoArrange ?? true
       })
       notify('success', 'Đã lưu cài đặt')
     } catch (err) {
@@ -98,8 +102,8 @@ export function SettingsPage(): JSX.Element {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           <div className="field">
             <label>Số tài khoản chạy song song tối đa: <b className="highlight">{form.concurrency}</b></label>
-            <input type="range" min={1} max={10} value={form.concurrency} onChange={(e) => set('concurrency', Number(e.target.value))} />
-            <span className="hint">Càng cao càng nhanh nhưng rủi ro bị phát hiện càng lớn. Khuyên dùng 1–4.</span>
+            <input type="range" min={1} max={50} value={form.concurrency} onChange={(e) => set('concurrency', Number(e.target.value))} />
+            <span className="hint">Càng cao càng nhanh nhưng tốn nhiều RAM hơn. Khuyên dùng 5–15 cho stable.</span>
           </div>
           <div className="field">
             <label>
@@ -299,27 +303,55 @@ export function SettingsPage(): JSX.Element {
         <div style={{ display: 'flex', flexDirection: 'column', gap: 18 }}>
           <div className="field">
             <label>
-              Số cửa sổ trình duyệt trên 1 hàng: <b className="highlight">{form.browserCols}</b>
+              <input
+                type="checkbox"
+                checked={form.browserAutoArrange ?? true}
+                onChange={(e) => set('browserAutoArrange', e.target.checked)}
+                style={{ marginRight: 8 }}
+              />
+              Tự xếp lại cửa sổ khi mở/đóng
             </label>
-            <input type="range" min={1} max={8} value={form.browserCols} onChange={(e) => set('browserCols', Number(e.target.value))} />
-            <span className="hint">Mọi cửa sổ trình duyệt được mở ra (đăng nhập, chạy kịch bản, quét thông tin, giải checkpoint...) sẽ được xếp thành lưới theo tỉ lệ này.</span>
+            <span className="hint">Bật: cửa sổ tự xếp thành lưới căn giữa. Tắt: tự do di chuyển và sắp xếp thủ công — giữ nguyên vị trí bạn đặt.</span>
+          </div>
+          <div className="field">
+            <label>
+              Số cửa sổ trên 1 hàng: <b className="highlight">{form.browserCols}</b>
+            </label>
+            <input type="range" min={1} max={10} value={form.browserCols} onChange={(e) => set('browserCols', Number(e.target.value))} />
           </div>
           <div className="field">
             <label>
               Số hàng: <b className="highlight">{form.browserRows}</b>
             </label>
-            <input type="range" min={1} max={6} value={form.browserRows} onChange={(e) => set('browserRows', Number(e.target.value))} />
-            <span className="hint">Nếu số cửa sổ vượt quá lưới, app tự mở rộng thêm hàng phía dưới. Không áp dụng khi chạy ẩn (headless).</span>
+            <input type="range" min={1} max={10} value={form.browserRows} onChange={(e) => set('browserRows', Number(e.target.value))} />
+            <span className="hint">Số hàng tối đa hiển thị trên màn hình. Cửa sổ thừa sẽ chồng lên lớp dưới (không đè mép).</span>
           </div>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+          <div className="field">
+            <label>
+              Khoảng cách giữa các cửa sổ: <b className="highlight">{form.browserGap ?? 4}px</b>
+            </label>
+            <input type="range" min={2} max={50} value={form.browserGap ?? 4} onChange={(e) => set('browserGap', Number(e.target.value))} />
+            <span className="hint">Khoảng cách (px) giữa các cửa sổ — ngăn đè lên nhau. Nên đặt 4-10px.</span>
+          </div>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginTop: 8 }}>
             <button
               className="btn"
-              onClick={() => void window.api.browser.arrange(form.browserCols, form.browserRows)}
-              title="Sắp xếp lại các cửa sổ đang mở theo tỉ lệ đang chọn"
+              onClick={() => {
+                // Lưu settings trước, rồi xếp ngay
+                void window.api.settings.update({
+                  browserCols: Math.max(1, Math.min(10, form.browserCols || 3)),
+                  browserRows: Math.max(1, Math.min(10, form.browserRows || 2)),
+                  browserWinW: Math.max(300, Math.min(1920, form.browserWinW || 480)),
+                  browserWinH: Math.max(200, Math.min(1080, form.browserWinH || 320)),
+                  browserGap: Math.max(2, Math.min(50, form.browserGap ?? 4)),
+                  browserAutoArrange: form.browserAutoArrange ?? true
+                }).then(() => window.api.browser.arrange())
+              }}
+              title="Lưu cài đặt + sắp xếp lại các cửa sổ đang mở"
             >
               <LayoutGrid size={15} /> Sắp xếp ngay
             </button>
-            <span className="hint">Áp dụng ngay tỉ lệ đang chọn cho các cửa sổ đang mở (tự lưu 2 thông số này).</span>
+            <span className="hint">Xếp lại ngay các cửa sổ đang mở (căn giữa + theo kích thước đang chọn).</span>
           </div>
         </div>
       </div>

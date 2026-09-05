@@ -9,6 +9,7 @@ export interface Toast {
 
 interface AppState {
   accounts: Account[]
+  deletedAccounts: Account[]
   proxies: ProxyInfo[]
   logs: LogEntry[]
   jobs: Job[]
@@ -35,6 +36,7 @@ export const useApp = create<AppState>()((set, get) => {
   const applySnapshot = (s: Snapshot): void => {
     set({
       accounts: s.accounts,
+      deletedAccounts: s.deletedAccounts ?? [],
       proxies: s.proxies,
       logs: s.logs,
       jobs: s.jobs,
@@ -45,8 +47,9 @@ export const useApp = create<AppState>()((set, get) => {
   }
 
   const refresh = async (): Promise<void> => {
-    const [accounts, proxies, logs, jobs, folders, settings, openContexts] = await Promise.all([
+    const [accounts, deletedAccounts, proxies, logs, jobs, folders, settings, openContexts] = await Promise.all([
       window.api.accounts.list(),
+      window.api.accounts.listDeleted(),
       window.api.proxies.list(),
       window.api.logs.list(),
       window.api.jobs.list(),
@@ -54,7 +57,7 @@ export const useApp = create<AppState>()((set, get) => {
       window.api.settings.get(),
       window.api.browser.openContexts()
     ])
-    applySnapshot({ accounts, proxies, logs, jobs, folders, settings, openContexts })
+    applySnapshot({ accounts, deletedAccounts, proxies, logs, jobs, folders, settings, openContexts })
   }
 
   // Đăng ký lắng nghe sự kiện đẩy từ main
@@ -80,6 +83,7 @@ export const useApp = create<AppState>()((set, get) => {
 
   return {
     accounts: [],
+    deletedAccounts: [],
     proxies: [],
     logs: [],
     jobs: [],
