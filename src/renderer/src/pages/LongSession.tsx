@@ -291,9 +291,9 @@ function Toggle({ v, set, label }: { v: boolean; set: (b: boolean) => void; labe
 }
 
 /** Panel cấu hình chi tiết khi chọn 1 thao tác từ popup */
-function ConfigPanel({ action, onAdd, editMode }: { action: ActionDef; onAdd: (delay: number, repeat: number) => void; editMode?: boolean }) {
-  const [delay, setDelay] = useState(action.defaultDelay)
-  const [repeat, setRepeat] = useState(1)
+function ConfigPanel({ action, onAdd, editMode, initialDelay, initialRepeat }: { action: ActionDef; onAdd: (delay: number, repeat: number) => void; editMode?: boolean; initialDelay?: number; initialRepeat?: number }) {
+  const [delay, setDelay] = useState(initialDelay ?? action.defaultDelay)
+  const [repeat, setRepeat] = useState(initialRepeat ?? 1)
 
   // ---- Newsfeed / Like / Story / Watch ----
   const [scrollCount, setScrollCount] = useState(8)
@@ -1266,7 +1266,10 @@ export function LongSessionPage(): JSX.Element {
               <button className='btn btn-sm' onClick={() => { setConfiguringAction(null); setEditingItemId(null) }}><X size={14} /></button>
             </div>
             <div style={{ padding: 16 }}>
-              <ConfigPanel action={configuringAction} editMode={!!editingItemId} onAdd={(delay, repeat) => {
+              <ConfigPanel key={editingItemId ?? 'new'} action={configuringAction} editMode={!!editingItemId}
+                initialDelay={editingItemId ? scriptItems.find((it) => it.id === editingItemId)?.delay : undefined}
+                initialRepeat={editingItemId ? scriptItems.find((it) => it.id === editingItemId)?.repeat : undefined}
+                onAdd={(delay, repeat) => {
                 if (!selectedScript) return
                 if (editingItemId) {
                   // EDIT mode — cập nhật item hiện tại

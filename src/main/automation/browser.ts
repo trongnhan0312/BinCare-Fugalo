@@ -556,6 +556,21 @@ export function isStopRequested(): boolean {
   return stopRequested
 }
 
+// ---------- Đóng context an toàn (có timeout防止 ctx.close() treo) ----------
+
+const SAFE_CLOSE_TIMEOUT_MS = 8000
+
+/** Đóng browser context nhưng không bao giờ chờ quá SAFE_CLOSE_TIMEOUT_MS.
+ *  ctx.close() đôi khi treo vô hạn trên Windows hoặc khi browser bị crash — timeout đảm bảo
+ *  cửa sổ sẽ "được coi là đã đóng" sau 8 giây để luồng chính không bị block. */
+export async function safeCloseContext(ctx: BrowserContext | null): Promise<void> {
+  if (!ctx) return
+  await Promise.race([
+    ctx.close().catch(() => undefined),
+    new Promise<void>((r) => setTimeout(r, SAFE_CLOSE_TIMEOUT_MS))
+  ])
+}
+
 // ---------- Sắp xếp cửa sổ trình duyệt thành lưới (cols × rows theo cài đặt) ----------
 
 // Tất cả context đang mở từ MỌI chức năng (đăng nhập, chạy kịch bản, quét thông tin, giải checkpoint,
@@ -567,6 +582,8 @@ const allContexts = new Set<BrowserContext>()
  *  CHỈ auto-arrange khi browserAutoArrange=true. Nếu tắt, user tự di chuyển cửa sổ. */
 export function trackContext(ctx: BrowserContext): void {
   allContexts.add(ctx)
+  // Cửa sổ mới mở → reset retry delay để xếp ngay (không chờ backoff từ lần trước)
+  arrangeRetryDelay = 500
   ctx.on('close', () => {
     allContexts.delete(ctx)
     if (getSettings().browserAutoArrange) arrangeOpenContexts()
@@ -583,7 +600,7 @@ let arrangeTimer: NodeJS.Timeout | null = null
 // Tự xếp lại sau khi xếp thất bại (CDP chưa sẵn sàng / cửa sổ chưa hiện đầy đủ) — chữa các lần xếp
 // không thành công. Chỉ giữ vòng lặp khi còn cửa sổ CHƯA được xếp đúng, kèm backoff để không quá tải.
 let arrangeRetryTimer: NodeJS.Timeout | null = null
-let arrangeRetryDelay = 2000
+let arrangeRetryDelay = 500 // Bắt đầu retry nhanh (500ms) để xếp cửa sổ mới mở ngay
 
 /** Sắp xếp MỌI cửa sổ trình duyệt đang mở thành lưới (theo cài đặt Bố cục). Debounce để không chạy liên tục khi mở/đóng hàng loạt.
  *  force=true: sắp xếp NGAY LẬP TỨC bất kể browserAutoArrange (dùng cho nút "Sắp xếp ngay"). */
@@ -648,31 +665,65 @@ async function doArrangeOpenContexts(): Promise<void> {
     // rows = số hàng TỐI ĐA hiển thị trên màn hình
     // Nếu nhiều cửa sổ hơn → chồng lên lớp dưới (không đè mép)
     const visibleRows = Math.min(rows, Math.ceil(pages.length / cols))
-    // Tính cell size dựa trên số hàng THỰC TẾ hiển thị (max = rows setting)
-    const cellW = Math.floor((workArea.width - gap * (cols - 1)) / cols)
-    const cellH = Math.floor((workArea.height - gap * (visibleRows - 1)) / visibleRows)
-    const winW = cellW + chromeOffsetX
-    const winH = cellH + chromeOffsetY
+
+    // Kích thước THỰC TẾ của vùng nội dung trong 1 ô lưới (trừ viền Chrome)
+    const cellW = Math.floor((workArea.width - gap * (cols - 1)) / cols) - chromeOffsetX
+    const cellH = Math.floor((workArea.height - gap * (visibleRows - 1)) / visibleRows) - chromeOffsetY
+
+    // Kích thước người dùng muốn (browserWinW × browserWinH) — coi đây là kích thước nội dung mong muốn
+    const userW = Math.max(300, Math.min(1920, settings.browserWinW || 480)) - chromeOffsetX
+    const userH = Math.max(200, Math.min(1080, settings.browserWinH || 320)) - chromeOffsetY
+
+    // Tính toán kích thước THỰC: lấy MIN(giá trị lưới, giá trị người dùng) để không bị cắt
+    // Đồng thời giữ tỷ lệ khung hình của người dùng nếu fits trong ô lưới
+    let contentW: number
+    let contentH: number
+    if (userW <= cellW && userH <= cellH) {
+      // Kích thước người dùng vừa trong ô lưới → dùng đúng kích thước đó
+      contentW = userW
+      contentH = userH
+    } else if (userW <= cellW) {
+      // Rộng vừa nhưng cao quá → giảm cao theo tỷ lệ, giữ nguyên rộng
+      const scale = cellH / userH
+      contentW = Math.min(userW, Math.floor(userW * scale))
+      contentH = cellH
+    } else if (userH <= cellH) {
+      // Cao vừa nhưng rộng quá → giảm rộng theo tỷ lệ, giữ nguyên cao
+      const scale = cellW / userW
+      contentW = cellW
+      contentH = Math.min(userH, Math.floor(userH * scale))
+    } else {
+      // Cả hai đều quá → scale cả hai theo tỷ lệ nhỏ nhất
+      const scale = Math.min(cellW / userW, cellH / userH)
+      contentW = Math.floor(userW * scale)
+      contentH = Math.floor(userH * scale)
+    }
+
+    const winW = contentW + chromeOffsetX
+    const winH = contentH + chromeOffsetY
+
     // Căn giữa lưới trên màn hình
-    const gridW = cellW * cols + gap * (cols - 1)
-    const gridH = cellH * visibleRows + gap * (visibleRows - 1)
+    const gridW = contentW * cols + gap * (cols - 1)
+    const gridH = contentH * visibleRows + gap * (visibleRows - 1)
     const offsetX = workArea.x + Math.floor((workArea.width - gridW) / 2)
     const offsetY = workArea.y + Math.floor((workArea.height - gridH) / 2)
-    for (let i = 0; i < pages.length; i++) {
-      const col = i % cols
-      const row = Math.floor(i / cols)
-      // Hàng thực tế trên màn hình (0-based) — nếu row >= visibleRows → chồng lên hàng cuối
-      const displayRow = Math.min(row, visibleRows - 1)
-      const x = offsetX + col * (cellW + gap) - CHROME_SIDE_BORDER
-      const y = offsetY + displayRow * (cellH + gap) - CHROME_TITLE_BAR
-      const ok = await setWindowBounds(pages[i], {
-        left: Math.max(0, x),
-        top: Math.max(0, y),
-        width: winW,
-        height: winH
+    // Đặt vị trí TẤT CẢ cửa sổ song song — tránh sequential 14 windows × 400ms = 5.6s
+    const results = await Promise.allSettled(
+      pages.map((page, i) => {
+        const col = i % cols
+        const row = Math.floor(i / cols)
+        const displayRow = Math.min(row, visibleRows - 1)
+        const x = offsetX + col * (contentW + gap) - CHROME_SIDE_BORDER
+        const y = offsetY + displayRow * (contentH + gap) - CHROME_TITLE_BAR
+        return setWindowBounds(page, {
+          left: Math.max(0, x),
+          top: Math.max(0, y),
+          width: winW,
+          height: winH
+        })
       })
-      if (!ok) allPlaced = false
-    }
+    )
+    allPlaced = results.every((r) => r.status === 'fulfilled' && r.value === true)
   } catch {
     allPlaced = false
   }
@@ -701,7 +752,7 @@ function scheduleArrangeRetry(): void {
     arrangeRetryTimer = null
     if (allContexts.size > 0) void doArrangeOpenContexts()
   }, arrangeRetryDelay)
-  arrangeRetryDelay = Math.min(15000, arrangeRetryDelay * 2)
+  arrangeRetryDelay = Math.min(8000, arrangeRetryDelay * 2)
 }
 
 /** Đặt vị trí/kích thước cửa sổ trình duyệt qua CDP (Browser.setWindowBounds).
@@ -711,7 +762,9 @@ async function setWindowBounds(
   page: Page,
   bounds: { left: number; top: number; width: number; height: number }
 ): Promise<boolean> {
-  for (let attempt = 0; attempt < 2; attempt++) {
+  // Thử tối đa 4 lần với delay tăng dần — windows mới mở cần thời gian để CDP sẵn sàng
+  const delays = [300, 600, 1000, 1500]
+  for (let attempt = 0; attempt < delays.length; attempt++) {
     try {
       const cdp = await page.context().newCDPSession(page)
       const { windowId } = (await cdp.send('Browser.getWindowForTarget')) as { windowId: number }
@@ -722,8 +775,7 @@ async function setWindowBounds(
       await cdp.detach()
       return true
     } catch {
-      // Lần đầu thất bại (cửa sổ chưa sẵn sàng) — đợi ngắn rồi thử lại; lần 2 vẫn lỗi thì bỏ qua
-      if (attempt === 0) await new Promise((r) => setTimeout(r, 400))
+      if (attempt < delays.length - 1) await new Promise((r) => setTimeout(r, delays[attempt]))
     }
   }
   return false

@@ -578,7 +578,7 @@ export function registerIpc(): void {
     // Mỗi checkpoint cần: 1 Chromium context + 1 IMAP connection + xử lý video selfie
     for (let i = 0; i < accounts.length; i++) {
       if (isStopRequested()) break
-      const acc = accounts[i]
+      let acc = accounts[i]
       // Delay ngẫu nhiên 5-15s trước khi bắt đầu mỗi acc — tránh patterns detection
       // Checkpoint cần delay dài hơn vì Facebook theo dõi pattern mở browser cùng lúc
       if (i > 0) {

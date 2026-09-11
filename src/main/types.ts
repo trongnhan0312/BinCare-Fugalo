@@ -145,6 +145,10 @@ export interface Settings {
   manualCaptcha: boolean
   // Thời gian chờ tối đa khi giải xác minh thủ công (phút)
   manualCaptchaTimeoutMin: number
+  // API key cho OpenAI GPT-4o Vision — dùng để giải CAPTCHA hình ảnh tự động
+  captchaApiKey: string
+  // Google Gemini API key (free tier) — dự phòng khi không dùng Groq
+  geminiApiKey: string
   // Kiểm tra live: khi check theo phiên (HTTP thuần) không đọc được loại checkpoint từ HTML thô, có mở
   // trình duyệt thật để xác định chính xác loại 282/956 hay không (tắt để check nhanh hơn nhưng loại
   // checkpoint có thể không chính xác khi HTML thô không render được nội dung tường)
@@ -186,7 +190,7 @@ export const DEFAULT_SETTINGS: Settings = {
   concurrency: 3,
   // Mặc định HIỆN cửa sổ trình duyệt (không chạy ẩn) — người dùng mới thấy Chrome ngay, muốn chạy ẩn
   // để khó bị phát hiện thì bật "Chạy ẩn" trong Cài đặt
-  headless: false,
+  headless: true,
   autoDownloadBrowser: true,
   actionDelayMin: 3,
   actionDelayMax: 9,
@@ -198,6 +202,8 @@ export const DEFAULT_SETTINGS: Settings = {
   twoFaCodePath: '',
   manualCaptcha: false,
   manualCaptchaTimeoutMin: 3,
+  captchaApiKey: '',
+  geminiApiKey: '',
   checkpointBrowserFallback: true,
   browserCols: 3,
   browserRows: 2,

@@ -69,6 +69,8 @@ export function SettingsPage(): JSX.Element {
         twoFaCodePath: form.twoFaCodePath ?? '',
         manualCaptcha: form.manualCaptcha,
         manualCaptchaTimeoutMin: Math.max(1, Math.min(15, form.manualCaptchaTimeoutMin || 3)),
+        captchaApiKey: form.captchaApiKey ?? '',
+        geminiApiKey: form.geminiApiKey ?? '',
         checkpointBrowserFallback: form.checkpointBrowserFallback,
         browserCols: Math.max(1, Math.min(10, form.browserCols || 3)),
         browserRows: Math.max(1, Math.min(10, form.browserRows || 2)),
@@ -293,6 +295,30 @@ export function SettingsPage(): JSX.Element {
               (không chạy ẩn). Thay đổi có hiệu lực ngay ở lần mở trình duyệt kế tiếp — không cần khởi động lại app.
             </span>
           </div>
+          <div className="field">
+            <label>API Key — Giải CAPTCHA tự động (MIỄN PHÍ)</label>
+            <input
+              type="password"
+              placeholder="gsk_... (Groq) hoặc AIza... (Gemini)"
+              value={form.captchaApiKey ?? ''}
+              onChange={(e) => set('captchaApiKey', e.target.value)}
+            />
+            <span className="hint">
+              Hỗ trợ miễn phí: • <b>Groq</b> (gsk_...) — console.groq.com • <b>Gemini</b> (AIza...) — aistudio.google.com/apikey • Không nhập gì → local heuristic
+            </span>
+          </div>
+          <div className="field">
+            <label>Google Gemini API Key (free tier — dự phòng)</label>
+            <input
+              type="password"
+              placeholder="AIza..."
+              value={form.geminiApiKey ?? ''}
+              onChange={(e) => set('geminiApiKey', e.target.value)}
+            />
+            <span className="hint">
+              Dự phòng khi Groq không hoạt động. Lấy free tại aistudio.google.com/apikey
+            </span>
+          </div>
         </div>
       </div>
 
@@ -332,6 +358,22 @@ export function SettingsPage(): JSX.Element {
             </label>
             <input type="range" min={2} max={50} value={form.browserGap ?? 4} onChange={(e) => set('browserGap', Number(e.target.value))} />
             <span className="hint">Khoảng cách (px) giữa các cửa sổ — ngăn đè lên nhau. Nên đặt 4-10px.</span>
+          </div>
+          <div className="field">
+            <label>
+              Kích thước nội dung mỗi cửa sổ: <b className="highlight">{form.browserWinW || 480} × {form.browserWinH || 320}</b> px
+            </label>
+            <div style={{ display: 'flex', gap: 10 }}>
+              <div style={{ flex: 1 }}>
+                <span className="hint">Rộng</span>
+                <input type="range" min={300} max={1200} step={10} value={form.browserWinW || 480} onChange={(e) => set('browserWinW', Number(e.target.value))} />
+              </div>
+              <div style={{ flex: 1 }}>
+                <span className="hint">Cao</span>
+                <input type="range" min={200} max={800} step={10} value={form.browserWinH || 320} onChange={(e) => set('browserWinH', Number(e.target.value))} />
+              </div>
+            </div>
+            <span className="hint">Kích thước nội dung Facebook trong mỗi cửa sổ. Nếu quá lớn so với lưới, hệ thống sẽ tự co lại theo tỷ lệ để vừa màn hình.</span>
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginTop: 8 }}>
             <button

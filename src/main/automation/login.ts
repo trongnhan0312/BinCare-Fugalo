@@ -680,8 +680,25 @@ async function doLoginSteps(
     }
   }
 
-  // Vẫn kẹt ở xác minh 2 bước (hoặc ô mã 2FA còn hiện) và chưa có phiên → chờ người dùng giải CAPTCHA thủ công (nếu bật)
+  // Vẫn kẹt ở xác minh 2 bước (hoặc ô mã 2FA còn hiện) và chưa có phiên → thử giải CAPTCHA tự động trước
   if (!(await gotSession()) && ((await isSecurityCheckPage()) || (await findTwoFaInput(page)))) {
+    // ★ Thử giải CAPTCHA tự động bằng AI Vision (nếu có API key)
+    const { detectCaptcha, trySolveCaptcha } = await import('./captchaSolver')
+    if (await detectCaptcha(page)) {
+      addLog('info', `[${account.name}] Phát hiện CAPTCHA — đang thử giải tự động bằng AI...`)
+      const solved = await trySolveCaptcha(page, account.name, 5)
+      if (solved && await gotSession()) {
+        addLog('success', `[${account.name}] Đã giải CAPTCHA tự động — đăng nhập thành công!`)
+        const cookies = cookiesToItems(await ctx.cookies())
+        return { ok: true, status: 'live', cookies, message: 'Đăng nhập thành công (giải CAPTCHA tự động)' }
+      }
+      if (solved) {
+        addLog('info', `[${account.name}] CAPTCHA đã giải xong — tiếp tục kiểm tra trạng thái...`)
+        await sleep(randInt(3000, 5000))
+      } else {
+        addLog('warn', `[${account.name}] Không giải được CAPTCHA tự động — chuyển sang chế độ thủ công (nếu bật)`)
+      }
+    }
     const settings = getSettings()
     const manualMs = Math.max(1, settings.manualCaptchaTimeoutMin || 3) * 60_000
     if (settings.manualCaptcha) {

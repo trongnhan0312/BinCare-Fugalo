@@ -133,37 +133,16 @@ export function scoreAccount(a: Account): number {
 
 export function addAccounts(list: Account[]): void {
   const db = getDB()
-  // Thêm acc mới,但如果 UID đã tồn tại → so sánh "giá trị" để giữ acc tốt hơn
-  const existingByUid = new Map<string, number>() // uid → index trong db.accounts
-  db.accounts.forEach((a, i) => { if (a.uid) existingByUid.set(a.uid, i) })
+  // Thêm tất cả acc — KHÔNG tự động xóa trùng UID
+  // Mỗi acc có ID riêng nên dù UID giống nhau vẫn là acc riêng biệt
   let added = 0
-  let updated = 0
   for (const acc of list) {
-    if (!acc.uid) {
-      // Acc chưa có UID → thêm mới
-      db.accounts.push(acc)
-      added++
-      continue
-    }
-    const existIdx = existingByUid.get(acc.uid)
-    if (existIdx === undefined) {
-      // UID chưa tồn tại → thêm mới
-      db.accounts.push(acc)
-      existingByUid.set(acc.uid, db.accounts.length - 1)
-      added++
-    } else {
-      // UID đã tồn tại → so sánh điểm, giữ acc nào nhiều thông tin hơn
-      const existing = db.accounts[existIdx]
-      if (scoreAccount(acc) > scoreAccount(existing)) {
-        db.accounts[existIdx] = acc
-        updated++
-      }
-      // Nếu acc mới kém hơn hoặc bằng → bỏ qua (giữ acc cũ)
-    }
+    db.accounts.push(acc)
+    added++
   }
-  if (added > 0 || updated > 0) save()
-  if (updated > 0) {
-    addLog('info', `Import: thêm ${added} acc mới, cập nhật ${updated} acc trùng UID (giữ acc tốt hơn)`)
+  if (added > 0) save()
+  if (added > 0) {
+    addLog('info', `Import: đã thêm ${added} tài khoản`)
   }
 }
 

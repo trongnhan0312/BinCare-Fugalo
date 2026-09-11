@@ -3,7 +3,7 @@
 import type { APIRequestContext, BrowserContext, Page } from 'playwright-core'
 import { request as playwrightRequest } from 'playwright-core'
 import { randInt, sleep } from '../utils'
-import { isStopRequested, openContext, withSlot } from './browser'
+import { isStopRequested, openContext, safeCloseContext, withSlot } from './browser'
 import { cookiesToItems, syncAccountInfo } from './profile'
 import { addLog, getAccount, getProxy, getSettings, upsertAccount } from '../store'
 import { type Account, type AccountStatus, type ActionResult, type ActionType, type CheckpointType, type ProxyInfo, type ScanResult } from '../types'
@@ -637,7 +637,7 @@ async function readCheckpointTypeByBrowser(
     } catch {
       return null
     } finally {
-      await ctx?.close().catch(() => undefined)
+      await safeCloseContext(ctx)
     }
   })
 }
@@ -808,7 +808,7 @@ async function checkByBrowser(
       addLog('error', `[${account.name}] [check-browser] Lỗi: ${(err instanceof Error ? err.message : String(err)).slice(0, 120)}`, account.id, account.name)
       return null
     } finally {
-      await ctx?.close().catch(() => undefined)
+      await safeCloseContext(ctx)
     }
   })
 }
@@ -992,7 +992,7 @@ export async function scanAccountInfo(account: Account, proxy?: ProxyInfo | null
       const msg = err instanceof Error ? err.message : String(err)
       return { ok: false, message: `Lỗi quét thông tin: ${msg.slice(0, 140)}` }
     } finally {
-      await ctx?.close().catch(() => undefined)
+      await safeCloseContext(ctx)
     }
   })
 }
@@ -1344,7 +1344,7 @@ export async function runAction(opts: RunActionOptions): Promise<ActionResult> {
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) }
     } finally {
-      await ctx?.close().catch(() => undefined)
+      await safeCloseContext(ctx)
     }
   })
 }
@@ -2608,7 +2608,7 @@ export async function runLongSession(opts: LongSessionOptions): Promise<LongSess
       addLog('error', `[${opts.account.name}] ${msg}`)
       return { ok: false, message: msg, stats }
     } finally {
-      await ctx?.close().catch(() => undefined)
+      await safeCloseContext(ctx)
     }
   })
 }

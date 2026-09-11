@@ -20,10 +20,10 @@ import { readVerificationCode } from './email'
 import { addLog, getAccount, upsertAccount } from '../store'
 import type { Account, AccountStatus, CheckpointType, CookieItem, ProxyInfo } from '../types'
 
-const CHECKPOINT_TIMEOUT_MS = 300_000 // 5 phút cho một acc
+const CHECKPOINT_TIMEOUT_MS = 480_000 // 8 phút cho một acc (tăng từ 5 phút để video selfie có đủ thời gian)
 const MANUAL_956_TIMEOUT_MS = 600_000 // chờ mở khóa 956 thủ công tối đa 10 phút (cửa sổ được giữ mở)
 const EMAIL_READ_TIMEOUT_MS = 150_000 // chờ tối đa 2.5 phút để Facebook gửi mã về email
-const MAX_CODE_ATTEMPTS = 3 // tránh nhập sai mã nhiều lần (dễ khiến acc bị khóa sâu hơn)
+const MAX_CODE_ATTEMPTS = 5 // tăng từ 3 lên 5 — email có thể gửi chậm, cần nhiều lần thử
 
 // ---- Step tracking: theo dõi từng bước trong flow checkpoint ----
 type CheckpointStep =
@@ -281,6 +281,41 @@ async function clickByText(page: Page, text: string): Promise<boolean> {
   }, [text] as [string]).catch(() => false)
 }
 
+/** Thao tác chuột/scroll giống người thật — giảm khả năng bị Facebook detect automation.
+ * Click vào vị trí ngẫu nhiên trên trang, scroll nhẹ, di chuyển chuột tự nhiên. */
+async function humanLikeDelay(page: Page): Promise<void> {
+  // Random scroll nhẹ 30% chance
+  if (Math.random() < 0.3) {
+    const scrollY = randInt(-80, 80)
+    await page.mouse.wheel(0, scrollY).catch(() => undefined)
+    await sleep(randInt(200, 500))
+  }
+  // Random mouse move 40% chance
+  if (Math.random() < 0.4) {
+    const x = randInt(100, 600)
+    const y = randInt(100, 400)
+    await page.mouse.move(x, y, { steps: randInt(3, 8) }).catch(() => undefined)
+    await sleep(randInt(100, 300))
+  }
+}
+
+/** Click một nút với human-like behavior — di chuyển chuột đến gần nút rồi click. */
+async function humanClick(page: Page, locator: ReturnType<typeof page.locator>): Promise<boolean> {
+  try {
+    const box = await locator.boundingBox({ timeout: 2000 })
+    if (!box) return false
+    // Click vào vị trí ngẫu nhiên trong nút (không phải chính giữa)
+    const offsetX = randInt(Math.round(box.width * 0.2), Math.round(box.width * 0.8))
+    const offsetY = randInt(Math.round(box.height * 0.2), Math.round(box.height * 0.8))
+    await page.mouse.move(box.x + offsetX, box.y + offsetY, { steps: randInt(5, 12) }).catch(() => undefined)
+    await sleep(randInt(80, 200))
+    await page.mouse.click(box.x + offsetX, box.y + offsetY).catch(() => undefined)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /** Bấm một nút một cách chắc chắn bằng JS click (tránh overlay chặn chuột). Trả về true nếu đã bấm.
  * Bỏ qua nút đang bị vô hiệu (đang xử lý/tải lên) — để vòng lặp quét lại sau thay vì bấm không tác dụng. */
 async function clickButton(page: Page, selector: string): Promise<boolean> {
@@ -294,7 +329,7 @@ async function clickButton(page: Page, selector: string): Promise<boolean> {
 }
 
 /** Giải checkpoint cho một tài khoản. Cập nhật cookie + trạng thái vào store khi thành công. */
-const MAX_CHECKPOINT_RETRIES = 3 // Số lần thử lại tối đa khi giải checkpoint thất bại
+const MAX_CHECKPOINT_RETRIES = 2 // Retry tối đa 2 lần — nhanh hơn, không mở quá nhiều context
 const RETRY_DELAY_MS = 5000 // Delay giữa các lần thử lại
 
 /** Giải checkpoint cho một tài khoản. Cập nhật cookie + trạng thái vào store khi thành công.
@@ -389,8 +424,10 @@ async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null,
       let lastVideoMethodClickAt = 0
       // Loại checkpoint đã log — chỉ ghi 1 lần mỗi khi loại thay đổi để log không lặp
       let loggedType: CheckpointType | null = null
+      let loopCount = 0 // Đếm số vòng lặp để thêm human-like delay định kỳ
 
       while (Date.now() < deadline) {
+        loopCount++
         // Người dùng bấm "Dừng" — thoát ngay, không quét tiếp
         if (isStopRequested()) {
           addLog('warn', `[${account.name}] Đã ngừng giải checkpoint theo yêu cầu`)
@@ -404,6 +441,8 @@ async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null,
         const state = await detectState(page)
         const url = page.url().toLowerCase()
         const bodyText = (await page.locator('body').innerText().catch(() => '')).slice(0, 6000)
+        // Human-like delay mỗi 3 vòng lặp để tránh bị detect automation
+        if (loopCount % 3 === 0) await humanLikeDelay(page)
 
         // Phát hiện reload trang trong quá trình video selfie: CHỈ dùng URL thay đổi làm tín hiệu
         // reload thực sự. Body length thay đổi quá nhạy — countdown overlay / giao diện thay đổi
@@ -555,10 +594,34 @@ async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null,
           }
           codeAttempts += 1
           addLog('info', `[${account.name}] Facebook yêu cầu mã xác minh — đang đọc mã từ email...`)
+          // Human-like delay trước khi nhập mã
+          await humanLikeDelay(page)
           // Không chờ email lâu hơn thời gian còn lại của phiên giải
           const remaining = deadline - Date.now()
           const got = await readVerificationCode(account, Math.min(EMAIL_READ_TIMEOUT_MS, Math.max(10_000, remaining)))
           if (!got.code) {
+            // Thử bấm "Resend code" / "Gửi lại mã" nếu không nhận được mã
+            const resendClicked = await clickButton(page, [
+              'div[role="button"]:has-text("Resend")', 'div[role="button"]:has-text("Gửi lại")',
+              'div[role="button"]:has-text("resend")', 'div[role="button"]:has-text("didn\'t receive")',
+              'div[role="button"]:has-text("Không nhận")', 'a:has-text("Resend code")',
+              'a:has-text("Gửi lại mã")', 'a:has-text("resend")',
+              'button:has-text("Resend")', 'button:has-text("Gửi lại")'
+            ].join(', '))
+            if (resendClicked) {
+              addLog('info', `[${account.name}] Đã bấm gửi lại mã — chờ email mới...`)
+              await sleep(randInt(3000, 5000))
+              // Thử đọc lại mã lần nữa sau khi gửi lại
+              const retry = await readVerificationCode(account, Math.min(EMAIL_READ_TIMEOUT_MS, Math.max(10_000, remaining)))
+              if (retry.code) {
+                addLog('info', `[${account.name}] Đã nhận mã sau khi gửi lại — đang nhập...`)
+                await codeInput.fill(retry.code)
+                await sleep(randInt(600, 1400))
+                await robustSubmit(page, page.locator(SUBMIT_SELECTOR).first())
+                await sleep(randInt(5000, 8000))
+                continue
+              }
+            }
             addLog('warn', `[${account.name}] ${got.error ?? 'Không đọc được mã từ email'}`)
             return {
               ok: false,
@@ -568,8 +631,14 @@ async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null,
             }
           }
           addLog('info', `[${account.name}] Đã nhận mã từ email — đang nhập...`)
-          await codeInput.fill(got.code)
-          await sleep(randInt(600, 1400))
+          // Human-like typing: nhập mã từ từ
+          await codeInput.click({ timeout: 3000 }).catch(() => undefined)
+          await sleep(randInt(200, 400))
+          for (const ch of got.code) {
+            await page.keyboard.type(ch).catch(() => undefined)
+            await sleep(randInt(50, 150))
+          }
+          await sleep(randInt(800, 1600))
           await robustSubmit(page, page.locator(SUBMIT_SELECTOR).first())
           await sleep(randInt(5000, 8000))
           continue
@@ -681,7 +750,7 @@ async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null,
               // Chờ camera ảo khởi động + countdown 3-2-1 + thời gian quay/chụp
               // CHIA NHỎ thành các khoảng 2s — trong mỗi khoảng kiểm tra và đóng popup
               // nếu có (Facebook hay hiện popup hướng dẫn / xin phép giữa countdown → gây restart)
-              // Total ~22s (clickButton đã sleep ~1.5s + 10×2s)
+              // Total ~30s (clickButton đã sleep ~1.5s + 12×2s) — đủ thời gian cho Facebook ghi video
               const POPUP_DISMISS_ONLY = [
                 'div[role="dialog"] button:has-text("OK")',
                 'div[role="dialog"] button:has-text("Got it")',
@@ -694,7 +763,7 @@ async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null,
                 'div[role="dialog"] div[role="button"]:has-text("Close")',
                 'div[role="dialog"] div[role="button"]:has-text("Đóng")'
               ].join(', ')
-              for (let i = 0; i < 16; i++) {
+              for (let i = 0; i < 20; i++) {
                 await sleep(2000)
                 // Kiểm tra page còn sống
                 if (page.isClosed()) break
@@ -887,13 +956,15 @@ async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null,
             if (uploadClicked) {
               selfiePhase = 'idle'
               // ★ Sau khi bấm Upload, chờ Facebook xử lý + kiểm tra trạng thái review
+              // Tăng từ 8 lên 12 lần (~36s) — Facebook cần thời gian xử lý video selfie
               addLog('info', `[${account.name}] [selfie] Đã bấm Upload — chờ Facebook xử lý...`)
-              for (let w = 0; w < 8; w++) {
+              for (let w = 0; w < 12; w++) {
                 await sleep(3000)
                 if (page.isClosed()) break
                 const bodyAfter = (await page.locator('body').innerText().catch(() => '')).slice(0, 4000)
-                // Kiểm tra trang đã chuyển sang "đang xét duyệt" chưa
-                if (REVIEW_RE.test(bodyAfter)) {
+                const urlAfter = page.url().toLowerCase()
+                // Kiểm tra trang đã chuyển sang "đang xét duyệt" / "live" /离开了 checkpoint
+                if (REVIEW_RE.test(bodyAfter) || (freshState === 'live')) {
                   const cur = getAccount(account.id)
                   if (cur) {
                     upsertAccount({ ...cur, status: 'review', checkpointType: null, lastCheck: Date.now(), error: 'Chờ Facebook xét duyệt' })
@@ -903,18 +974,22 @@ async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null,
                 }
                 // Kiểm tra trang đã về live chưa (dùng detectState mới — state cũ có thể đã stale)
                 const freshState = await detectState(page)
-                if (freshState === 'live' || (!bodyAfter.toLowerCase().includes('checkpoint') && !IDENTITY_RE.test(bodyAfter))) {
+                if (freshState === 'live' || (!urlAfter.includes('checkpoint') && !IDENTITY_RE.test(bodyAfter) && bodyAfter.length > 200)) {
+                  // Có thể đã về trang chủ hoặc trang khác — kiểm tra cookie live
                   const cookies = cookiesToItems(await ctx.cookies())
-                  const cur = getAccount(account.id)
-                  if (cur) {
-                    upsertAccount({ ...cur, cookies, status: 'live', checkpointType: null, lastCheck: Date.now(), error: undefined })
+                  const hasSession = cookies.some((c) => c.name === 'c_user' && c.value)
+                  if (hasSession) {
+                    const cur = getAccount(account.id)
+                    if (cur) {
+                      upsertAccount({ ...cur, cookies, status: 'live', checkpointType: null, lastCheck: Date.now(), error: undefined })
+                    }
+                    addLog('success', `[${account.name}] Acc đã hoạt động trở lại sau khi upload`)
+                    return { ok: true, message: 'Acc đã hoạt động trở lại', cookies }
                   }
-                  addLog('success', `[${account.name}] Acc đã hoạt động trở lại sau khi upload`)
-                  return { ok: true, message: 'Acc đã hoạt động trở lại', cookies }
                 }
                 // Đang tải lên / xử lý — chờ thêm
                 if (UPLOADING_RE.test(bodyAfter)) {
-                  addLog('info', `[${account.name}] [selfie] Đang tải lên/xử lý video... (${w + 1}/8)`)
+                  addLog('info', `[${account.name}] [selfie] Đang tải lên/xử lý video... (${w + 1}/12)`)
                   continue
                 }
               }
@@ -926,8 +1001,22 @@ async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null,
               await sleep(2500)
               continue
             }
+            // ★ Retake video: Facebook hiện "Try again" / "Retake" / "Quay lại" → bấm để quay lại
+            const retakeClicked = await clickButton(page, [
+              'div[role="button"]:has-text("Try again")', 'div[role="button"]:has-text("Retake")',
+              'div[role="button"]:has-text("Quay lại")', 'div[role="button"]:has-text("Thử lại")',
+              'button:has-text("Try again")', 'button:has-text("Retake")',
+              'button:has-text("Quay lại")', 'button:has-text("Thử lại")'
+            ].join(', '))
+            if (retakeClicked) {
+              addLog('info', `[${account.name}] [selfie] Facebook yêu cầu quay lại — đặt lại selfiePhase`)
+              selfiePhase = 'idle'
+              videoMethodSelected = false
+              await sleep(randInt(2000, 4000))
+              continue
+            }
             // Chưa bấm được — debug log rồi chờ
-            addLog('warn', `[${account.name}] [selfie] Chưa tìm thấy nút Upload (phase=submitting) — chờ 3s`) 
+            addLog('warn', `[${account.name}] [selfie] Chưa tìm thấy nút Upload/Retake (phase=submitting) — chờ 3s`) 
             await sleep(3000)
           }
           // Chưa thấy nút quay / đang ở giữa bước — bấm Tiếp tục để vào bước kế tiếp
