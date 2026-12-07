@@ -1,10 +1,64 @@
 // ===== Lưu trữ dữ liệu JSON (accounts, proxies, logs, jobs, settings) =====
 
-import { app } from 'electron'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { app, safeStorage } from 'electron'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { DEFAULT_SETTINGS, type Account, type Folder, type Job, type LogEntry, type LogLevel, type ProxyInfo, type Settings } from './types'
 import { uid } from './utils'
+
+const ENC_PREFIX = 'enc:'
+
+function canEncrypt(): boolean {
+  try {
+    return safeStorage.isEncryptionAvailable()
+  } catch {
+    return false
+  }
+}
+
+function encryptStr(val: string | undefined): string | undefined {
+  if (!val || val.startsWith(ENC_PREFIX) || !canEncrypt()) return val
+  try {
+    return ENC_PREFIX + safeStorage.encryptString(val).toString('base64')
+  } catch {
+    return val
+  }
+}
+
+function decryptStr(val: string | undefined): string | undefined {
+  if (!val || !val.startsWith(ENC_PREFIX)) return val
+  try {
+    return safeStorage.decryptString(Buffer.from(val.slice(ENC_PREFIX.length), 'base64'))
+  } catch {
+    return val
+  }
+}
+
+function transformAccountSecrets(a: Account, fn: (v: string | undefined) => string | undefined): Account {
+  return {
+    ...a,
+    fbPassword: fn(a.fbPassword),
+    emailPassword: fn(a.emailPassword),
+    twoFaSecret: fn(a.twoFaSecret),
+    token: fn(a.token),
+    cookies: (a.cookies ?? []).map((c) => ({ ...c, value: fn(c.value) ?? c.value }))
+  }
+}
+
+function transformDBSecrets(data: DB, fn: (v: string | undefined) => string | undefined): DB {
+  return {
+    ...data,
+    accounts: (data.accounts ?? []).map((a) => transformAccountSecrets(a, fn)),
+    deletedAccounts: (data.deletedAccounts ?? []).map((a) => transformAccountSecrets(a, fn)),
+    proxies: (data.proxies ?? []).map((p) => ({ ...p, password: fn(p.password) ?? '' })),
+    settings: {
+      ...data.settings,
+      captchaApiKey: fn(data.settings.captchaApiKey) ?? '',
+      geminiApiKey: fn(data.settings.geminiApiKey) ?? '',
+      twoFaApiKey: fn(data.settings.twoFaApiKey) ?? ''
+    }
+  }
+}
 
 interface DB {
   accounts: Account[]
@@ -69,15 +123,40 @@ export function initStore(): void {
       }))
       // Đảm bảo deletedAccounts tồn tại (file cũ chưa có)
       if (!db.deletedAccounts) db.deletedAccounts = []
-    } catch {
-      db = defaultDB()
+      // Giải mã các trường nhạy cảm (mật khẩu, 2FA, cookie, API key...) nếu đã được mã hóa bằng safeStorage
+      db = transformDBSecrets(db, decryptStr)
+    } catch (err) {
+      // Không âm thầm ghi đè file hỏng — sao lưu file lỗi + thử khôi phục từ bản backup .bak
+      console.error('Đọc file dữ liệu thất bại:', err)
+      try {
+        copyFileSync(filePath, `${filePath}.corrupt-${Date.now()}`)
+      } catch {
+        // bỏ qua lỗi sao lưu
+      }
+      const bakPath = `${filePath}.bak`
+      if (existsSync(bakPath)) {
+        try {
+          const rawBak = JSON.parse(readFileSync(bakPath, 'utf-8')) as Partial<DB>
+          db = {
+            ...defaultDB(),
+            ...rawBak,
+            settings: { ...DEFAULT_SETTINGS, ...(rawBak.settings ?? {}) }
+          }
+          if (!db.deletedAccounts) db.deletedAccounts = []
+          db = transformDBSecrets(db, decryptStr)
+        } catch {
+          db = defaultDB()
+        }
+      } else {
+        db = defaultDB()
+      }
     }
   } else {
     db = defaultDB()
   }
 }
 
-/** Ghi ngay ra đĩa (gọi khi thoát app) */
+/** Ghi ngay ra đĩa theo kiểu atomic (tmp -> rename) + giữ bản sao lưu .bak (gọi khi thoát app) */
 export function flushSave(): void {
   if (saveTimer) {
     clearTimeout(saveTimer)
@@ -86,7 +165,19 @@ export function flushSave(): void {
   if (!db || !filePath) return
   try {
     mkdirSync(app.getPath('userData'), { recursive: true })
-    writeFileSync(filePath, JSON.stringify(db, null, 2), 'utf-8')
+    const tmpPath = `${filePath}.tmp`
+    const bakPath = `${filePath}.bak`
+    // Mã hóa các trường nhạy cảm (safeStorage) trước khi ghi xuống đĩa; bộ nhớ RAM vẫn giữ bản rõ
+    const data = JSON.stringify(transformDBSecrets(db, encryptStr), null, 2)
+    writeFileSync(tmpPath, data, 'utf-8')
+    if (existsSync(filePath)) {
+      try {
+        copyFileSync(filePath, bakPath)
+      } catch {
+        // lỗi tạo backup không chặn việc lưu chính
+      }
+    }
+    renameSync(tmpPath, filePath)
   } catch (err) {
     console.error('Lưu dữ liệu thất bại:', err)
   }
@@ -151,6 +242,24 @@ export function upsertAccount(acc: Account): void {
   const idx = dbRef.accounts.findIndex((a) => a.id === acc.id)
   if (idx >= 0) dbRef.accounts[idx] = acc
   else dbRef.accounts.push(acc)
+  save()
+}
+
+/** Cập nhật hàng loạt nhiều tài khoản trong 1 lần save() & 1 lần pushSnapshot() duy nhất */
+export function upsertAccountsBatch(updates: Account[]): void {
+  if (updates.length === 0) return
+  const dbRef = getDB()
+  const indexById = new Map<string, number>()
+  dbRef.accounts.forEach((a, i) => indexById.set(a.id, i))
+  for (const acc of updates) {
+    const idx = indexById.get(acc.id)
+    if (idx !== undefined) {
+      dbRef.accounts[idx] = acc
+    } else {
+      indexById.set(acc.id, dbRef.accounts.length)
+      dbRef.accounts.push(acc)
+    }
+  }
   save()
 }
 
@@ -294,8 +403,18 @@ export function clearLogs(): void {
 
 export function getSettings(): Settings {
   // Merge với DEFAULT_SETTINGS để đảm bảo field mới luôn có giá trị mặc định
-  // (file dữ liệu cũ chưa có browserGap, browserAutoArrange...)
-  return { ...DEFAULT_SETTINGS, ...getDB().settings }
+  // (file dữ liệu cũ chưa có browserGap, browserAutoArrange, browserFitScreen...)
+  const raw = getDB().settings as Partial<Settings>
+  const merged: Settings = { ...DEFAULT_SETTINGS, ...raw }
+  // Luôn ưu tiên dùng Camoufox làm engine trình duyệt chính
+  merged.browserEngine = 'camoufox'
+  if (raw.browserFitScreen === undefined) {
+    merged.browserFitScreen = true
+    if (raw.browserRows === 2) {
+      merged.browserRows = 1
+    }
+  }
+  return merged
 }
 
 export function updateSettings(patch: Partial<Settings>): Settings {

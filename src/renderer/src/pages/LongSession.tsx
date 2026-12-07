@@ -1,4 +1,5 @@
-import { Fragment, useCallback, useMemo, useRef, useState } from 'react'
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Play, Plus, Square, X, Folder, FolderOpen, RotateCcw, Settings, Save, Trash2, Copy, Edit2, Check } from 'lucide-react'
 import { useApp } from '../store'
 import { PageHeader } from '../components/PageHeader'
@@ -114,124 +115,124 @@ const DEFAULT_SCRIPTS: Script[] = [
   ], 20000, 90000),
   ds('script_default_2', 'Ngày 2 - Tương tác nhẹ', '🌱', [
     { ...makeItem('feedScroll', 8000), repeat: 3 },
-    { ...makeItem('like', 4), repeat: 2 },
+    { ...makeItem('like', 4000), repeat: 2 },
     { ...makeItem('viewStories', 4000), repeat: 1 },
     { ...makeItem('viewNotifications', 3000), repeat: 1 },
     { ...makeItem('watchVideo', 5000), repeat: 1 },
   ], 18000, 80000),
   ds('script_default_3', 'Ngày 3 - Bình luận & Story', '💬', [
     { ...makeItem('feedScroll', 7000), repeat: 3 },
-    { ...makeItem('like', 4), repeat: 3 },
-    { ...makeItem('comment', 5), repeat: 2 },
+    { ...makeItem('like', 4000), repeat: 3 },
+    { ...makeItem('comment', 5000), repeat: 2 },
     { ...makeItem('viewStories', 4000), repeat: 1 },
     { ...makeItem('addStory', 5000), repeat: 1 },
   ], 15000, 70000),
   ds('script_default_4', 'Ngày 4 - Kết bạn & Nhóm', '👥', [
     { ...makeItem('feedScroll', 6000), repeat: 2 },
-    { ...makeItem('like', 4), repeat: 2 },
-    { ...makeItem('comment', 5), repeat: 2 },
-    { ...makeItem('addFriend', 4), repeat: 1 },
-    { ...makeItem('acceptFriend', 3), repeat: 1 },
-    { ...makeItem('joinGroup', 4), repeat: 1 },
+    { ...makeItem('like', 4000), repeat: 2 },
+    { ...makeItem('comment', 5000), repeat: 2 },
+    { ...makeItem('addFriend', 4000), repeat: 1 },
+    { ...makeItem('acceptFriend', 3000), repeat: 1 },
+    { ...makeItem('joinGroup', 4000), repeat: 1 },
   ], 15000, 65000),
   ds('script_default_5', 'Ngày 5 - Đăng bài & Tương tác nhóm', '📝', [
     { ...makeItem('feedScroll', 6000), repeat: 2 },
-    { ...makeItem('like', 4), repeat: 3 },
-    { ...makeItem('comment', 5), repeat: 3 },
+    { ...makeItem('like', 4000), repeat: 3 },
+    { ...makeItem('comment', 5000), repeat: 3 },
     { ...makeItem('postStatus', 8000), repeat: 1 },
-    { ...makeItem('browseGroup', 5), repeat: 1 },
+    { ...makeItem('browseGroup', 5000), repeat: 1 },
     { ...makeItem('addStory', 5000), repeat: 1 },
   ], 12000, 60000),
   ds('script_default_6', 'Ngày 6 - Hoạt động mạnh', '🔥', [
     { ...makeItem('feedScroll', 5000), repeat: 3 },
-    { ...makeItem('like', 4), repeat: 4 },
-    { ...makeItem('comment', 5), repeat: 3 },
-    { ...makeItem('sharePost', 4), repeat: 1 },
-    { ...makeItem('addFriend', 4), repeat: 2 },
-    { ...makeItem('sendMessenger', 5), repeat: 1 },
-    { ...makeItem('browseGroup', 5), repeat: 1 },
+    { ...makeItem('like', 4000), repeat: 4 },
+    { ...makeItem('comment', 5000), repeat: 3 },
+    { ...makeItem('sharePost', 4000), repeat: 1 },
+    { ...makeItem('addFriend', 4000), repeat: 2 },
+    { ...makeItem('sendMessenger', 5000), repeat: 1 },
+    { ...makeItem('browseGroup', 5000), repeat: 1 },
     { ...makeItem('postStatus', 8000), repeat: 1 },
   ], 10000, 50000),
   ds('script_default_7', 'Ngày 7 - Duy trì & ổn định', '📅', [
     { ...makeItem('feedScroll', 5000), repeat: 4 },
-    { ...makeItem('like', 4), repeat: 3 },
-    { ...makeItem('comment', 5), repeat: 3 },
+    { ...makeItem('like', 4000), repeat: 3 },
+    { ...makeItem('comment', 5000), repeat: 3 },
     { ...makeItem('viewStories', 4000), repeat: 2 },
     { ...makeItem('watchVideo', 5000), repeat: 2 },
-    { ...makeItem('addFriend', 4), repeat: 1 },
-    { ...makeItem('joinGroup', 4), repeat: 1 },
+    { ...makeItem('addFriend', 4000), repeat: 1 },
+    { ...makeItem('joinGroup', 4000), repeat: 1 },
     { ...makeItem('postStatus', 8000), repeat: 1 },
     { ...makeItem('addStory', 5000), repeat: 1 },
   ], 10000, 55000),
   // ===== KỊCH BẢN CHUYÊN SÂU =====
   ds('script_default_10', 'Nuôi Nick Toàn Diện', '🌟', [
     { ...makeItem('feedScroll', 5000), repeat: 3 },
-    { ...makeItem('like', 4), repeat: 3 },
-    { ...makeItem('comment', 5), repeat: 2 },
+    { ...makeItem('like', 4000), repeat: 3 },
+    { ...makeItem('comment', 5000), repeat: 2 },
     { ...makeItem('viewStories', 4000), repeat: 2 },
     { ...makeItem('watchVideo', 5000), repeat: 1 },
-    { ...makeItem('addFriend', 4), repeat: 1 },
-    { ...makeItem('acceptFriend', 3), repeat: 1 },
-    { ...makeItem('sendMessenger', 5), repeat: 1 },
-    { ...makeItem('joinGroup', 4), repeat: 1 },
-    { ...makeItem('browseGroup', 5), repeat: 1 },
+    { ...makeItem('addFriend', 4000), repeat: 1 },
+    { ...makeItem('acceptFriend', 3000), repeat: 1 },
+    { ...makeItem('sendMessenger', 5000), repeat: 1 },
+    { ...makeItem('joinGroup', 4000), repeat: 1 },
+    { ...makeItem('browseGroup', 5000), repeat: 1 },
     { ...makeItem('postStatus', 8000), repeat: 1 },
     { ...makeItem('addStory', 5000), repeat: 1 },
-    { ...makeItem('likePage', 3), repeat: 1 },
+    { ...makeItem('likePage', 3000), repeat: 1 },
     { ...makeItem('viewNotifications', 3000), repeat: 1 },
   ], 8000, 45000),
   ds('script_default_13', 'Kết bạn & Nhóm', '👥', [
     { ...makeItem('feedScroll', 5000), repeat: 2 },
-    { ...makeItem('like', 4), repeat: 2 },
-    { ...makeItem('comment', 5), repeat: 1 },
-    { ...makeItem('addFriend', 4), repeat: 3 },
-    { ...makeItem('acceptFriend', 3), repeat: 1 },
-    { ...makeItem('joinGroup', 4), repeat: 2 },
-    { ...makeItem('browseGroup', 5), repeat: 1 },
+    { ...makeItem('like', 4000), repeat: 2 },
+    { ...makeItem('comment', 5000), repeat: 1 },
+    { ...makeItem('addFriend', 4000), repeat: 3 },
+    { ...makeItem('acceptFriend', 3000), repeat: 1 },
+    { ...makeItem('joinGroup', 4000), repeat: 2 },
+    { ...makeItem('browseGroup', 5000), repeat: 1 },
   ], 12000, 55000),
   ds('script_default_14', 'Tạo nội dung', '📝', [
     { ...makeItem('feedScroll', 5000), repeat: 2 },
-    { ...makeItem('like', 4), repeat: 2 },
-    { ...makeItem('comment', 5), repeat: 3 },
+    { ...makeItem('like', 4000), repeat: 2 },
+    { ...makeItem('comment', 5000), repeat: 3 },
     { ...makeItem('postStatus', 8000), repeat: 2 },
     { ...makeItem('addStory', 5000), repeat: 2 },
-    { ...makeItem('sharePost', 4), repeat: 1 },
+    { ...makeItem('sharePost', 4000), repeat: 1 },
   ], 12000, 55000),
   ds('script_default_15', 'Xem Video & Marketplace', '🎬', [
     { ...makeItem('feedScroll', 5000), repeat: 3 },
-    { ...makeItem('like', 4), repeat: 2 },
+    { ...makeItem('like', 4000), repeat: 2 },
     { ...makeItem('watchVideo', 5000), repeat: 3 },
-    { ...makeItem('browseMarketplace', 5), repeat: 2 },
-    { ...makeItem('comment', 5), repeat: 1 },
+    { ...makeItem('browseMarketplace', 5000), repeat: 2 },
+    { ...makeItem('comment', 5000), repeat: 1 },
     { ...makeItem('viewStories', 4000), repeat: 1 },
   ], 15000, 70000),
   ds('script_default_18', 'Fanpage & Nhóm', '📄', [
     { ...makeItem('feedScroll', 5000), repeat: 2 },
-    { ...makeItem('like', 4), repeat: 1 },
-    { ...makeItem('likePage', 3), repeat: 2 },
-    { ...makeItem('ratePage', 5), repeat: 1 },
-    { ...makeItem('messagePage', 4), repeat: 1 },
-    { ...makeItem('joinGroup', 4), repeat: 2 },
-    { ...makeItem('browseGroup', 5), repeat: 1 },
-    { ...makeItem('postInGroup', 8), repeat: 1 },
+    { ...makeItem('like', 4000), repeat: 1 },
+    { ...makeItem('likePage', 3000), repeat: 2 },
+    { ...makeItem('ratePage', 5000), repeat: 1 },
+    { ...makeItem('messagePage', 4000), repeat: 1 },
+    { ...makeItem('joinGroup', 4000), repeat: 2 },
+    { ...makeItem('browseGroup', 5000), repeat: 1 },
+    { ...makeItem('postInGroup', 8000), repeat: 1 },
   ], 12000, 55000),
   ds('script_default_11', 'Nhắn tin & Messenger', '✉️', [
     { ...makeItem('feedScroll', 5000), repeat: 2 },
-    { ...makeItem('like', 4), repeat: 2 },
-    { ...makeItem('comment', 5), repeat: 2 },
-    { ...makeItem('sendMessenger', 5), repeat: 3 },
-    { ...makeItem('sharePost', 4), repeat: 1 },
+    { ...makeItem('like', 4000), repeat: 2 },
+    { ...makeItem('comment', 5000), repeat: 2 },
+    { ...makeItem('sendMessenger', 5000), repeat: 3 },
+    { ...makeItem('sharePost', 4000), repeat: 1 },
   ], 12000, 50000),
   ds('script_default_12', 'Duy trì nick cũ (>2 tuần)', '♻️', [
     { ...makeItem('feedScroll', 4000), repeat: 5 },
-    { ...makeItem('like', 3), repeat: 4 },
-    { ...makeItem('comment', 4), repeat: 3 },
+    { ...makeItem('like', 3000), repeat: 4 },
+    { ...makeItem('comment', 4000), repeat: 3 },
     { ...makeItem('viewStories', 3000), repeat: 2 },
     { ...makeItem('watchVideo', 4000), repeat: 2 },
-    { ...makeItem('addFriend', 4), repeat: 2 },
-    { ...makeItem('acceptFriend', 3), repeat: 1 },
-    { ...makeItem('sendMessenger', 5), repeat: 2 },
-    { ...makeItem('browseGroup', 5), repeat: 2 },
+    { ...makeItem('addFriend', 4000), repeat: 2 },
+    { ...makeItem('acceptFriend', 3000), repeat: 1 },
+    { ...makeItem('sendMessenger', 5000), repeat: 2 },
+    { ...makeItem('browseGroup', 5000), repeat: 2 },
     { ...makeItem('postStatus', 8000), repeat: 1 },
     { ...makeItem('addStory', 5000), repeat: 1 },
   ], 8000, 40000),
@@ -611,9 +612,28 @@ export function LongSessionPage(): JSX.Element {
   const settings = useApp((s) => s.settings)
   const notify = useApp((s) => s.notify)
 
-  // ---- Kịch bản (Scripts) ----
-  const [scripts, setScripts] = useState<Script[]>(DEFAULT_SCRIPTS)
+  // ---- Kịch bản (Scripts) — lưu bền trong localStorage để không mất khi chuyển trang ----
+  const [scripts, setScripts] = useState<Script[]>(() => {
+    try {
+      const saved = localStorage.getItem('bincare:longsession:scripts')
+      if (saved) {
+        const parsed = JSON.parse(saved) as Script[]
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed
+      }
+    } catch {
+      // fallback về kịch bản mặc định
+    }
+    return DEFAULT_SCRIPTS
+  })
   const [selectedScriptId, setSelectedScriptId] = useState<string>(scripts[0]?.id ?? '')
+
+  useEffect(() => {
+    try {
+      localStorage.setItem('bincare:longsession:scripts', JSON.stringify(scripts))
+    } catch {
+      // bỏ qua nếu quota đầy
+    }
+  }, [scripts])
   const [editingScriptId, setEditingScriptId] = useState<string | null>(null)
   const [editingScriptName, setEditingScriptName] = useState('')
   const mainFlexRef = useRef<HTMLDivElement>(null)
@@ -644,8 +664,9 @@ export function LongSessionPage(): JSX.Element {
 
   const deleteScript = (scriptId: string): void => {
     if (scripts.length <= 1) { notify('warn', 'Phải có ít nhất 1 kịch bản'); return }
-    setScripts((prev) => prev.filter((s) => s.id !== scriptId))
-    if (selectedScriptId === scriptId) setSelectedScriptId(scripts[0]?.id ?? '')
+    const next = scripts.filter((s) => s.id !== scriptId)
+    setScripts(next)
+    if (selectedScriptId === scriptId) setSelectedScriptId(next[0]?.id ?? '')
   }
 
   const duplicateScript = (scriptId: string): void => {
@@ -735,8 +756,9 @@ export function LongSessionPage(): JSX.Element {
   const [friendDelayMin, setFriendDelayMin] = useState(settings.friendDelayMin ?? 30)
   const [friendDelayMax, setFriendDelayMax] = useState(settings.friendDelayMax ?? 60)
 
-  // ---- Running ----
-  const [running, setRunning] = useState(false)
+  // ---- Running (đồng bộ qua Zustand store để chuyển trang không mất nút Dừng) ----
+  const running = useApp((s) => s.longSessionRunning)
+  const setRunning = useApp((s) => s.setLongSessionRunning)
 
   const saveConfig = async (): Promise<void> => {
     await window.api.settings.update({
@@ -1223,74 +1245,77 @@ export function LongSessionPage(): JSX.Element {
       </div>
 
       {/* ===== MODAL CHỌN THAO TÁC ===== */}
-      {showAddModal && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.6)' }} onClick={() => setShowAddModal(false)}>
-          <div style={{ background: 'var(--panel-strong)', border: '1px solid var(--border)', borderRadius: 12, width: 520, maxHeight: '80vh', display: 'flex', flexDirection: 'column' }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <b style={{ fontSize: 14 }}>➕ Chọn thao tác để thêm</b>
-              <button className='btn btn-sm' onClick={() => setShowAddModal(false)}><X size={14} /></button>
-            </div>
-            <div style={{ flex: 1, overflow: 'auto', padding: 12 }}>
-              {GROUPS.map((group) => (
-                <div key={group} style={{ marginBottom: 14 }}>
-                  <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--accent)', textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 6, paddingBottom: 4, borderBottom: '1px solid var(--border)' }}>{group}</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
-                    {actionByGroup[group]?.map((a) => (
-                      <button key={a.name}
-                        style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border)', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left', color: 'var(--text)', transition: 'all 0.15s' }}
-                        onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(99,102,241,0.15)'; e.currentTarget.style.borderColor = 'var(--accent)' }}
-                        onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.03)'; e.currentTarget.style.borderColor = 'var(--border)' }}
-                        onClick={() => { setShowAddModal(false); setConfiguringAction(a) }}
-                        title={`Thêm ${a.label}`}
-                      >
-                        <span style={{ fontSize: 18 }}>{a.emoji}</span>
-                        <span style={{ fontWeight: 600 }}>{a.label}</span>
-                      </button>
-                    ))}
+      {showAddModal &&
+        createPortal(
+          <div style={{ position: 'fixed', inset: 0, zIndex: 1000, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, background: 'rgba(4,6,14,0.72)', backdropFilter: 'blur(6px)' }} onClick={() => setShowAddModal(false)}>
+            <div style={{ background: 'var(--panel-strong)', border: '1px solid var(--border-strong)', borderRadius: 14, width: '100%', maxWidth: 'min(92vw, 520px)', maxHeight: 'calc(100vh - 40px)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
+                <b style={{ fontSize: 14 }}>➕ Chọn thao tác để thêm</b>
+                <button className='btn btn-sm' onClick={() => setShowAddModal(false)}><X size={14} /></button>
+              </div>
+              <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 12 }}>
+                {GROUPS.map((group) => (
+                  <div key={group} style={{ marginBottom: 14 }}>
+                    <div style={{ fontSize: 11, fontWeight: 700, color: 'var(--accent)', textTransform: 'uppercase', letterSpacing: 0.8, marginBottom: 6, paddingBottom: 4, borderBottom: '1px solid var(--border)' }}>{group}</div>
+                    <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6 }}>
+                      {actionByGroup[group]?.map((a) => (
+                        <button key={a.name}
+                          style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '8px 10px', background: 'rgba(255,255,255,0.03)', border: '1px solid var(--border)', borderRadius: 8, cursor: 'pointer', fontSize: 12, textAlign: 'left', color: 'var(--text)', transition: 'all 0.15s' }}
+                          onMouseEnter={(e) => { e.currentTarget.style.background = 'rgba(99,102,241,0.15)'; e.currentTarget.style.borderColor = 'var(--accent)' }}
+                          onMouseLeave={(e) => { e.currentTarget.style.background = 'rgba(255,255,255,0.03)'; e.currentTarget.style.borderColor = 'var(--border)' }}
+                          onClick={() => { setShowAddModal(false); setConfiguringAction(a) }}
+                          title={`Thêm ${a.label}`}
+                        >
+                          <span style={{ fontSize: 18 }}>{a.emoji}</span>
+                          <span style={{ fontWeight: 600 }}>{a.label}</span>
+                        </button>
+                      ))}
+                    </div>
                   </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       {/* ===== MODAL CẤU HÌNH THAO TÁC ===== */}
-      {configuringAction && (
-        <div style={{ position: 'fixed', inset: 0, zIndex: 1001, display: 'flex', alignItems: 'center', justifyContent: 'center', background: 'rgba(0,0,0,0.6)' }} onClick={() => { setConfiguringAction(null); setEditingItemId(null) }}>           <div style={{ background: 'var(--panel-strong)', border: '1px solid var(--border)', borderRadius: 12, width: 460, maxHeight: '80vh', overflow: 'auto', padding: 0 }} onClick={(e) => e.stopPropagation()}>
-            <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <span style={{ fontSize: 20 }}>{configuringAction.emoji}</span>
-                <b style={{ fontSize: 14 }}>{editingItemId ? 'Chỉnh sửa' : 'Thêm'} {configuringAction.label}</b>
+      {configuringAction &&
+        createPortal(
+          <div style={{ position: 'fixed', inset: 0, zIndex: 1001, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20, background: 'rgba(4,6,14,0.72)', backdropFilter: 'blur(6px)' }} onClick={() => { setConfiguringAction(null); setEditingItemId(null) }}>
+            <div style={{ background: 'var(--panel-strong)', border: '1px solid var(--border-strong)', borderRadius: 14, width: '100%', maxWidth: 'min(92vw, 480px)', maxHeight: 'calc(100vh - 40px)', display: 'flex', flexDirection: 'column', overflow: 'hidden' }} onClick={(e) => e.stopPropagation()}>
+              <div style={{ padding: '14px 16px', borderBottom: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexShrink: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                  <span style={{ fontSize: 20 }}>{configuringAction.emoji}</span>
+                  <b style={{ fontSize: 14 }}>{editingItemId ? 'Chỉnh sửa' : 'Thêm'} {configuringAction.label}</b>
+                </div>
+                <button className='btn btn-sm' onClick={() => { setConfiguringAction(null); setEditingItemId(null) }}><X size={14} /></button>
               </div>
-              <button className='btn btn-sm' onClick={() => { setConfiguringAction(null); setEditingItemId(null) }}><X size={14} /></button>
+              <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', padding: 16 }}>
+                <ConfigPanel key={editingItemId ?? 'new'} action={configuringAction} editMode={!!editingItemId}
+                  initialDelay={editingItemId ? scriptItems.find((it) => it.id === editingItemId)?.delay : undefined}
+                  initialRepeat={editingItemId ? scriptItems.find((it) => it.id === editingItemId)?.repeat : undefined}
+                  onAdd={(delay, repeat) => {
+                  if (!selectedScript) return
+                  if (editingItemId) {
+                    const items = scriptItems.map((it) => it.id === editingItemId ? { ...it, delay, repeat } : it)
+                    updateScriptItems(selectedScript.id, items)
+                    notify('success', `Đã cập nhật ${configuringAction.label}`)
+                  } else {
+                    const item = makeItem(configuringAction.name)
+                    item.delay = delay
+                    item.repeat = repeat
+                    updateScriptItems(selectedScript.id, [...scriptItems, item])
+                    notify('success', `Đã thêm ${configuringAction.label}`)
+                  }
+                  setConfiguringAction(null)
+                  setEditingItemId(null)
+                }} />
+              </div>
             </div>
-            <div style={{ padding: 16 }}>
-              <ConfigPanel key={editingItemId ?? 'new'} action={configuringAction} editMode={!!editingItemId}
-                initialDelay={editingItemId ? scriptItems.find((it) => it.id === editingItemId)?.delay : undefined}
-                initialRepeat={editingItemId ? scriptItems.find((it) => it.id === editingItemId)?.repeat : undefined}
-                onAdd={(delay, repeat) => {
-                if (!selectedScript) return
-                if (editingItemId) {
-                  // EDIT mode — cập nhật item hiện tại
-                  const items = scriptItems.map((it) => it.id === editingItemId ? { ...it, delay, repeat } : it)
-                  updateScriptItems(selectedScript.id, items)
-                  notify('success', `Đã cập nhật ${configuringAction.label}`)
-                } else {
-                  // ADD mode — thêm item mới
-                  const item = makeItem(configuringAction.name)
-                  item.delay = delay
-                  item.repeat = repeat
-                  updateScriptItems(selectedScript.id, [...scriptItems, item])
-                  notify('success', `Đã thêm ${configuringAction.label}`)
-                }
-                setConfiguringAction(null)
-                setEditingItemId(null)
-              }} />
-            </div>
-          </div>
-        </div>
-      )}
+          </div>,
+          document.body
+        )}
 
       {/* Running indicator */}
       {running && (

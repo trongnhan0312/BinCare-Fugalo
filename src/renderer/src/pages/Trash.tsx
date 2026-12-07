@@ -33,9 +33,22 @@ export function Trash(): JSX.Element {
     })
   }
 
+  const allFilteredSelected = filtered.length > 0 && filtered.every((a) => selected.has(a.id))
+
   const toggleAll = (): void => {
-    if (selected.size === filtered.length) setSelected(new Set())
-    else setSelected(new Set(filtered.map((a) => a.id)))
+    if (allFilteredSelected) {
+      setSelected((prev) => {
+        const next = new Set(prev)
+        for (const a of filtered) next.delete(a.id)
+        return next
+      })
+    } else {
+      setSelected((prev) => {
+        const next = new Set(prev)
+        for (const a of filtered) next.add(a.id)
+        return next
+      })
+    }
   }
 
   const doRestore = async (): Promise<void> => {
@@ -141,10 +154,10 @@ export function Trash(): JSX.Element {
                       style={{
                         width: 16, height: 16, borderRadius: 3, border: '1.5px solid var(--border)',
                         display: 'flex', alignItems: 'center', justifyContent: 'center',
-                        background: selected.size === filtered.length && filtered.length > 0 ? 'var(--primary)' : 'transparent'
+                        background: allFilteredSelected ? 'var(--accent)' : 'transparent'
                       }}
                     >
-                      {selected.size === filtered.length && filtered.length > 0 && <Check size={11} color='#fff' />}
+                      {allFilteredSelected && <Check size={11} color='#fff' />}
                     </div>
                     Chọn tất cả
                   </div>
@@ -165,7 +178,7 @@ export function Trash(): JSX.Element {
                     onClick={() => toggle(acc.id)}
                     style={{
                       cursor: 'pointer',
-                      background: selected.has(acc.id) ? 'var(--bg-hover)' : 'transparent'
+                      background: selected.has(acc.id) ? 'var(--panel-hover)' : 'transparent'
                     }}
                   >
                     <td style={{ padding: '8px 10px', borderBottom: '1px solid var(--border)' }}>
@@ -173,7 +186,7 @@ export function Trash(): JSX.Element {
                         style={{
                           width: 16, height: 16, borderRadius: 3, border: '1.5px solid var(--border)',
                           display: 'flex', alignItems: 'center', justifyContent: 'center',
-                          background: selected.has(acc.id) ? 'var(--primary)' : 'transparent'
+                          background: selected.has(acc.id) ? 'var(--accent)' : 'transparent'
                         }}
                       >
                         {selected.has(acc.id) && <Check size={11} color='#fff' />}

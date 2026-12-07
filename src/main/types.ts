@@ -13,6 +13,7 @@ export type ActionType = 'viewFeed' | 'like' | 'comment' | 'addFriend' | 'postSt
 export type ProxyStatus = 'untested' | 'ok' | 'fail'
 export type ProxyProtocol = 'http' | 'socks5'
 export type TwoFaMode = 'local' | 'twofaLive' | 'custom'
+export type BrowserEngine = 'chromium' | 'camoufox' | 'mixed'
 
 export interface CookieItem {
   name: string
@@ -145,6 +146,8 @@ export interface Settings {
   manualCaptcha: boolean
   // Thời gian chờ tối đa khi giải xác minh thủ công (phút)
   manualCaptchaTimeoutMin: number
+  // Tự động đóng cửa sổ trình duyệt khi đăng nhập thất bại (OFF = giữ mở để xem lỗi / tự xử lý)
+  closeBrowserOnLoginFail: boolean
   // API key cho OpenAI GPT-4o Vision — dùng để giải CAPTCHA hình ảnh tự động
   captchaApiKey: string
   // Google Gemini API key (free tier) — dự phòng khi không dùng Groq
@@ -155,6 +158,12 @@ export interface Settings {
   checkpointBrowserFallback: boolean
   // Tự xóa dữ liệu browser (cookies, cache) trước khi mỗi session mới bắt đầu
   clearBrowserData: boolean
+  // Bắt buộc dùng proxy cho mọi thao tác — từ chối chạy nếu acc chưa gán proxy hoặc proxy đang lỗi (chặn rò rỉ IP thật)
+  requireProxy: boolean
+  // Engine trình duyệt: chromium (Playwright mặc định), camoufox (Firefox qua Python 3.11+), mixed (75% Chromium / 25% Camoufox)
+  browserEngine: BrowserEngine
+  // Lưu cố định thư mục browser_data + fingerprint.json theo từng UID (profiles/<uid>/)
+  persistentProfiles: boolean
   // Bố cục lưới cho các cửa sổ trình duyệt đang giữ mở (sau khi đăng nhập)
   browserCols: number // số cửa sổ trên 1 hàng
   browserRows: number // số hàng tối đa
@@ -163,6 +172,8 @@ export interface Settings {
   browserWinH: number
   // Khoảng cách (px) giữa các cửa sổ trình duyệt — ngăn đè lên nhau
   browserGap: number
+  // Tự chia đều khít toàn màn hình (3 cửa sổ/1 hàng cao hết màn hình); tắt để dùng browserWinW × browserWinH thủ công
+  browserFitScreen: boolean
   // Tự xếp lại cửa sổ khi mở/đóng — tắt để tự do di chuyển và sắp xếp thủ công
   browserAutoArrange: boolean
   // Các cột hiển thị trong bảng Tài khoản — chọn trong menu "Cột" trên thanh công cụ
@@ -202,14 +213,16 @@ export const DEFAULT_SETTINGS: Settings = {
   twoFaCodePath: '',
   manualCaptcha: false,
   manualCaptchaTimeoutMin: 3,
+  closeBrowserOnLoginFail: true,
   captchaApiKey: '',
   geminiApiKey: '',
   checkpointBrowserFallback: true,
   browserCols: 3,
-  browserRows: 2,
+  browserRows: 1,
   browserWinW: 480,
   browserWinH: 320,
-  browserGap: 4,
+  browserGap: 2,
+  browserFitScreen: true,
   browserAutoArrange: true,
   accountColumns: [
     'name',
@@ -241,6 +254,9 @@ export const DEFAULT_SETTINGS: Settings = {
   friendMessages: [] as string[],
   pageLinks: [] as string[],
   clearBrowserData: false,
+  requireProxy: false,
+  browserEngine: 'camoufox',
+  persistentProfiles: true,
   // ---- Long Session Defaults ----
   groupAdminAnswers: ['{Tôi đồng ý nội quy|Đồng ý|OK admin|Em đồng ý}'],
   groupJoinPerDay: 2,
@@ -393,6 +409,15 @@ export interface LoginResult {
   checkpointType?: CheckpointType | null
 }
 
+export interface TwoFaCodeItem {
+  id: string
+  name: string
+  uid: string
+  code: string | null
+  remainingSec: number
+  error?: string
+}
+
 export interface NewProxyInput {
   protocol: ProxyProtocol
   host: string
@@ -410,6 +435,15 @@ export interface BrowserStatus {
   // Chromium kèm sẵn (Playwright) đã tải xong và sẵn sàng dùng chưa
   bundledReady: boolean
   bundledRevision: string | null
+}
+
+// Trạng thái môi trường Camoufox (Python 3.11+ & gói camoufox[geoip])
+export interface CamoufoxStatus {
+  available: boolean
+  pythonBin: string | null
+  pythonVersion: string | null
+  pythonSupported: boolean
+  installed: boolean
 }
 
 // Sự kiện tiến trình tải Chromium đẩy xuống giao diện

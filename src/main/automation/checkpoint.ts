@@ -12,9 +12,9 @@
 
 import type { BrowserContext, Page } from 'playwright-core'
 import { randInt, sleep } from '../utils'
-import { closeExistingOpenContext, isCurrentBrowserHeadless, isStopRequested, openContext, registerOpenContext, withSlot } from './browser'
+import { closeExistingOpenContext, isCurrentBrowserHeadless, isStopRequested, openContext, registerOpenContext, safeCloseContext, withSlot } from './browser'
 import { detectCheckpointType, detectState } from './actions'
-import { findTwoFaInput, robustSubmit } from './login'
+import { findTwoFaInput, loginWithPasswordUnlocked, robustSubmit } from './login'
 import { cookiesToItems } from './profile'
 import { readVerificationCode } from './email'
 import { addLog, getAccount, upsertAccount } from '../store'
@@ -126,14 +126,14 @@ const NEW_EMAIL_INPUT_SELECTOR =
 
 // Nút "OK" / "Got it" / "Đã hiểu" — đóng dialog hướng dẫn trước khi chụp
 const DIALOG_DISMISS_SELECTOR = [
-  'button:has-text("OK")',
-  'button:has-text("Got it")',
-  'button:has-text("Đã hiểu")',
-  'button:has-text("OK, got it")',
-  'button:has-text("Continue")',
-  'div[role="button"]:has-text("OK")',
-  'div[role="button"]:has-text("Got it")',
-  'div[role="button"]:has-text("Đã hiểu")'
+  '[role="dialog"] button:has-text("OK")',
+  '[role="dialog"] button:has-text("Got it")',
+  '[role="dialog"] button:has-text("Đã hiểu")',
+  '[role="dialog"] button:has-text("OK, got it")',
+  '[role="dialog"] button:has-text("Continue")',
+  '[role="dialog"] div[role="button"]:has-text("OK")',
+  '[role="dialog"] div[role="button"]:has-text("Got it")',
+  '[role="dialog"] div[role="button"]:has-text("Đã hiểu")'
 ].join(', ')
 
 // Nút "gửi mã"
@@ -241,9 +241,7 @@ const VIDEO_NEXT_SELECTOR = [
   'div[role="button"]:has-text("Upload video")',
   'div[role="button"]:has-text("Use this video")',
   'div[role="button"]:has-text("Dùng video này")',
-  'div[role="button"]:has-text("Hoàn tất")',
-  // Plain <div> without role — Facebook checkpoint dùng div thường cho Upload/Retake
-  'div:has-text("Upload"):not([role])'
+  'div[role="button"]:has-text("Hoàn tất")'
 ].join(', ')
 
 // Trang đang tải video lên / xử lý video — chờ thay vì bấm nút (bấm lúc này dễ bị bỏ qua hoặc gửi 2 lần)
@@ -337,27 +335,39 @@ const RETRY_DELAY_MS = 5000 // Delay giữa các lần thử lại
 export async function resolveCheckpoint(account: Account, proxy?: ProxyInfo | null): Promise<ResolveCheckpointResult> {
   let lastResult: ResolveCheckpointResult | null = null
   for (let attempt = 1; attempt <= MAX_CHECKPOINT_RETRIES; attempt++) {
+    if (isStopRequested()) {
+      return lastResult ?? { ok: false, message: 'Đã ngừng giải checkpoint theo yêu cầu' }
+    }
     if (attempt > 1) {
       addLog('info', `[${account.name}] 🔄 Retry lần ${attempt}/${MAX_CHECKPOINT_RETRIES} — chờ ${RETRY_DELAY_MS / 1000}s rồi thử lại...`)
       await sleep(RETRY_DELAY_MS)
+      if (isStopRequested()) {
+        return lastResult ?? { ok: false, message: 'Đã ngừng giải checkpoint theo yêu cầu' }
+      }
     }
-    lastResult = await resolveCheckpointOnce(account, proxy, attempt)
-    // Nếu thành công hoặc bị banned → không retry
-    if (lastResult.ok || lastResult.status === 'banned') return lastResult
-    // Nếu acc đã bị review → không retry
-    if (lastResult.status === 'review') return lastResult
-    // Nếu hết thời gian hoặc lỗi → retry
+    lastResult = await resolveCheckpointOnce(account, proxy)
+    // Thành công, bị banned, đang review, cookie chết, hoặc 956 (đã giữ cửa sổ mở) → không retry
+    if (
+      lastResult.ok ||
+      lastResult.status === 'banned' ||
+      lastResult.status === 'review' ||
+      lastResult.status === 'dead' ||
+      lastResult.checkpointType === '956'
+    ) {
+      return lastResult
+    }
     addLog('warn', `[${account.name}] Lần ${attempt} thất bại: ${lastResult.message}`)
   }
   return lastResult!
 }
 
 /** Giải checkpoint 1 lần duy nhất (không retry). */
-async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null, attempt = 1): Promise<ResolveCheckpointResult> {
+async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null): Promise<ResolveCheckpointResult> {
   return withSlot(async () => {
     let ctx: BrowserContext | null = null
     // Cửa sổ đang được giữ mở để chờ mở khóa 956 thủ công — không đóng trong finally
     let keepOpen = false
+    let autoClosePopups = true
     try {
       // ★ Đóng cửa sổ trình duyệt cũ của acc này (nếu có) để tránh 1 account mở 2 Chrome
       closeExistingOpenContext(account.id)
@@ -375,12 +385,12 @@ async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null,
         addLog('info', `[${account.name}] [checkpoint] Auto-accept dialog: type=${dialog.type()} msg=${dialog.message().slice(0, 100)}`)
         dialog.accept().catch(() => undefined)
       })
-      // Theo dõi popup mới mở — auto-close popup (Facebook hay mở popup hướng dẫn khi quay video)
+      // Theo dõi popup mới mở — chỉ auto-close trong lúc tự động giải (không đóng tab người dùng mở khi chờ 956)
       ctx.on('page', (popup) => {
+        if (!autoClosePopups) return
         addLog('info', `[${account.name}] [checkpoint] Popup mới mở: ${popup.url().slice(0, 100)}`)
-        // Đợi 1s rồi đóng popup — cho Facebook JS chạy xong rồi mới đóng
         setTimeout(() => {
-          popup.close().catch(() => undefined)
+          if (autoClosePopups) popup.close().catch(() => undefined)
         }, 1500)
       })
       // Theo dõi sự kiện crash/close để debug
@@ -534,27 +544,23 @@ async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null,
         // Với 956 (nghi bị hack) KHÔNG trả về 'dead' sớm — luồng khôi phục (email/giấy tờ/hacked) vẫn
         // chạy được khi chưa đăng nhập; để chạy tiếp tới bước giữ cửa sổ thay vì kết thúc luôn
         if (state === 'dead' && loggedType !== '956') {
-          // ★ Thử login lại TRONG checkpoint nếu có mật khẩu (cookie đã chết)
+          // ★ Thử login lại TRONG checkpoint nếu có mật khẩu (dùng loginWithPasswordUnlocked để không deadlock withSlot)
           if (account.fbPassword && (account.uid || account.email) && !triedPassword956) {
-            triedPassword956 = true // Dùng cờ này để chỉ thử 1 lần login trong checkpoint
+            triedPassword956 = true
             addLog('info', `[${account.name}] Cookie chết — thử đăng nhập lại bằng mật khẩu TRONG checkpoint...`)
-            // Import dynamic để tránh circular dependency
-            const { runLogin } = await import('./login')
-            const loginRes = await runLogin(account)
+            const loginRes = await loginWithPasswordUnlocked(account, proxy, { closeAfterLogin: true })
             if (loginRes.ok && loginRes.cookies?.length) {
-              // Cập nhật cookie vào context hiện tại
-              const pwCookies = loginRes.cookies.map(c => ({
+              const pwCookies = loginRes.cookies.map((c: CookieItem) => ({
                 name: c.name, value: c.value, domain: c.domain || '.facebook.com',
                 path: c.path || '/', httpOnly: c.httpOnly, secure: c.secure,
                 sameSite: c.sameSite as 'Strict' | 'Lax' | 'None'
               }))
               await ctx.addCookies(pwCookies).catch(() => undefined)
               addLog('info', `[${account.name}] Đã cập nhật cookie mới vào context — tiếp tục giải checkpoint`)
-              // Lưu cookie mới vào store
               const cur = getAccount(account.id)
               if (cur) upsertAccount({ ...cur, cookies: loginRes.cookies })
               await sleep(randInt(3000, 5000))
-              continue // Quét lại với cookie mới
+              continue
             } else {
               addLog('warn', `[${account.name}] Login lại thất bại trong checkpoint: ${loginRes.message}`)
             }
@@ -959,12 +965,14 @@ async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null,
               // Tăng từ 8 lên 12 lần (~36s) — Facebook cần thời gian xử lý video selfie
               addLog('info', `[${account.name}] [selfie] Đã bấm Upload — chờ Facebook xử lý...`)
               for (let w = 0; w < 12; w++) {
+                if (isStopRequested()) break
                 await sleep(3000)
                 if (page.isClosed()) break
                 const bodyAfter = (await page.locator('body').innerText().catch(() => '')).slice(0, 4000)
                 const urlAfter = page.url().toLowerCase()
-                // Kiểm tra trang đã chuyển sang "đang xét duyệt" / "live" /离开了 checkpoint
-                if (REVIEW_RE.test(bodyAfter) || (freshState === 'live')) {
+                const freshState = await detectState(page)
+                // Kiểm tra trang đã chuyển sang "đang xét duyệt"
+                if (REVIEW_RE.test(bodyAfter)) {
                   const cur = getAccount(account.id)
                   if (cur) {
                     upsertAccount({ ...cur, status: 'review', checkpointType: null, lastCheck: Date.now(), error: 'Chờ Facebook xét duyệt' })
@@ -972,8 +980,7 @@ async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null,
                   addLog('success', `[${account.name}] Đã gửi video selfie — chờ Facebook xét duyệt`)
                   return { ok: true, status: 'review', message: 'Đã gửi video selfie — chờ Facebook xét duyệt. Acc sẽ tự hoạt động trở lại sau khi duyệt.' }
                 }
-                // Kiểm tra trang đã về live chưa (dùng detectState mới — state cũ có thể đã stale)
-                const freshState = await detectState(page)
+                // Kiểm tra trang đã về live chưa
                 if (freshState === 'live' || (!urlAfter.includes('checkpoint') && !IDENTITY_RE.test(bodyAfter) && bodyAfter.length > 200)) {
                   // Có thể đã về trang chủ hoặc trang khác — kiểm tra cookie live
                   const cookies = cookiesToItems(await ctx.cookies())
@@ -1106,6 +1113,7 @@ async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null,
       // Checkpoint 956 chưa tự mở khóa được → GIỮ cửa sổ trình duyệt mở và chờ người dùng mở khóa bằng
       // thiết bị từng dùng; app tự thu cookie + cập nhật trạng thái live ngay khi mở khóa xong
       if (loggedType === '956' && ctx) {
+        autoClosePopups = false
         keepOpen = true
         registerOpenContext(account.id, ctx)
         addLog(
@@ -1164,7 +1172,7 @@ async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null,
         ok: false,
         status: 'checkpoint',
         checkpointType: loggedType ?? account.checkpointType ?? '282',
-        message: `Hết thời gian (5 phút) — checkpoint ${loggedType ?? 'không xác định'} chưa được giải.${headlessHint()}`
+        message: `Hết thời gian (${Math.round(CHECKPOINT_TIMEOUT_MS / 60000)} phút) — checkpoint ${loggedType ?? 'không xác định'} chưa được giải.${headlessHint()}`
       }
     } catch (err) {
       const message = `Lỗi giải checkpoint: ${err instanceof Error ? err.message : String(err)}`
@@ -1174,7 +1182,7 @@ async function resolveCheckpointOnce(account: Account, proxy?: ProxyInfo | null,
       // Cửa sổ 956 đã được đăng ký giữ mở ở phần chờ thủ công — KHÔNG đóng và KHÔNG đăng ký lại ở đây
       // (đăng ký lại context đã đóng sẽ để lại entry mồ côi trong danh sách cửa sổ đang mở)
       if (!keepOpen) {
-        await ctx?.close().catch(() => undefined)
+        await safeCloseContext(ctx)
       }
     }
   })

@@ -97,6 +97,7 @@ export function Proxies(): JSX.Element {
     const onShortcut = (e: KeyboardEvent): void => {
       // Không can thiệp khi đang gõ trong ô nhập liệu hoặc khi có modal đang mở
       if ((e.target as HTMLElement).closest('input, textarea, select, .modal-overlay')) return
+      if (document.querySelector('.modal-overlay')) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault()
         setSelected(new Set(proxies.map((p) => p.id)))
@@ -108,7 +109,7 @@ export function Proxies(): JSX.Element {
     }
     window.addEventListener('keydown', onShortcut)
     return () => window.removeEventListener('keydown', onShortcut)
-  }, [proxies, selected.size])
+  }, [proxies, selected])
 
   const runMenuAction = (fn: () => void): void => {
     setCtxMenu(null)
@@ -136,9 +137,8 @@ export function Proxies(): JSX.Element {
   const doTestMany = async (ids: string[]): Promise<void> => {
     setTesting((prev) => new Set([...prev, ...ids]))
     try {
-      const results = await Promise.all(ids.map((id) => window.api.proxies.test(id)))
-      const ok = results.filter((r) => r.ok).length
-      notify('success', `Đã kiểm tra ${ids.length} proxy — hoạt động ${ok}`)
+      const res = await window.api.proxies.testMany(ids)
+      notify('success', `Đã kiểm tra ${res.done}/${res.total} proxy — hoạt động ${res.ok}`)
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Kiểm tra thất bại')
     } finally {
@@ -478,22 +478,21 @@ function EditProxyModal({ proxy, onClose }: { proxy: ProxyInfo | null; onClose: 
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
 
-  // Đồng bộ khi mở modal với proxy khác
-  const [lastId, setLastId] = useState<string | null>(null)
-  if (proxy && proxy.id !== lastId) {
-    setLastId(proxy.id)
+  useEffect(() => {
+    if (!proxy) return
     setProtocol(proxy.protocol)
     setHost(proxy.host)
     setPort(proxy.port)
     setUsername(proxy.username)
     setPassword(proxy.password)
-  }
+  }, [proxy])
 
   if (!proxy) return null
 
   const submit = async (): Promise<void> => {
-    if (!host.trim() || !Number(port)) {
-      notify('error', 'Host và cổng không hợp lệ')
+    const portNum = Number(port)
+    if (!host.trim() || !Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+      notify('error', 'Host hoặc cổng không hợp lệ (cổng phải là số nguyên 1–65535)')
       return
     }
     try {
@@ -501,7 +500,7 @@ function EditProxyModal({ proxy, onClose }: { proxy: ProxyInfo | null; onClose: 
         ...proxy,
         protocol,
         host: host.trim(),
-        port: Number(port),
+        port: portNum,
         username,
         password
       })

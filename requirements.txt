@@ -1,0 +1,4 @@
+camoufox[geoip]>=0.4.11
+playwright>=1.48.0
+pyotp>=2.9.0
+httpx[socks]>=0.27.0

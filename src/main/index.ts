@@ -3,8 +3,9 @@
 import { app, BrowserWindow, screen, shell } from 'electron'
 import { join } from 'node:path'
 import { flushSave, initStore, onStoreChange } from './store'
-import { broadcast, pushSnapshot, registerIpc } from './ipc'
+import { pushSnapshot, registerIpc } from './ipc'
 import { stopAllJobs } from './automation/scheduler'
+import { closeAllOpenContexts, closeCheckpointBrowser, requestStopAll } from './automation/browser'
 
 function createWindow(): void {
   // Không mở cửa sổ to hơn màn hình làm việc — cửa sổ to hơn màn hình (màn hình nhỏ 1366x768/1280x720
@@ -24,7 +25,7 @@ function createWindow(): void {
     title: 'BinCare',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false,
+      sandbox: true,
       contextIsolation: true,
       nodeIntegration: false
     }
@@ -78,7 +79,10 @@ if (!gotLock) {
   })
 
   app.on('before-quit', () => {
+    requestStopAll()
     stopAllJobs()
     flushSave()
+    void closeAllOpenContexts().catch(() => undefined)
+    void closeCheckpointBrowser().catch(() => undefined)
   })
 }

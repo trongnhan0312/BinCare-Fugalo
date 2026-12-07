@@ -5,6 +5,7 @@ import type {
   Account,
   AddAccountsPayload,
   BrowserStatus,
+  CamoufoxStatus,
   CheckProgressEvent,
   CheckResult,
   Folder,
@@ -20,7 +21,8 @@ import type {
   ProxyTestResult,
   RunManyResult,
   Settings,
-  Snapshot
+  Snapshot,
+  TwoFaCodeItem
 } from '../main/types'
 
 const api = {
@@ -40,6 +42,7 @@ const api = {
     check: (ids: string[]): Promise<{ done: number; total: number }> => ipcRenderer.invoke('accounts:check', ids),
     scanInfoMany: (ids: string[]): Promise<RunManyResult> => ipcRenderer.invoke('accounts:scanInfoMany', ids),
     testOne: (id: string): Promise<CheckResult> => ipcRenderer.invoke('accounts:testOne', id),
+    getTwoFaCodes: (ids: string[]): Promise<TwoFaCodeItem[]> => ipcRenderer.invoke('accounts:getTwoFaCodes', ids),
     login: (id: string): Promise<LoginResult> => ipcRenderer.invoke('accounts:login', id),
     loginMany: (ids: string[]): Promise<LoginManyResult> => ipcRenderer.invoke('accounts:loginMany', ids),
     resolveCheckpointMany: (ids: string[]): Promise<RunManyResult> => ipcRenderer.invoke('accounts:resolveCheckpointMany', ids),
@@ -54,10 +57,11 @@ const api = {
   },
   browser: {
     openContexts: (): Promise<string[]> => ipcRenderer.invoke('browser:openContexts'),
-    arrange: (opts?: { browserCols?: number; browserRows?: number; browserWinW?: number; browserWinH?: number; browserGap?: number; browserAutoArrange?: boolean }): Promise<boolean> => ipcRenderer.invoke('browser:arrange', opts),
+    arrange: (opts?: { browserCols?: number; browserRows?: number; browserWinW?: number; browserWinH?: number; browserGap?: number; browserFitScreen?: boolean; browserAutoArrange?: boolean }): Promise<boolean> => ipcRenderer.invoke('browser:arrange', opts),
     closeAll: (): Promise<number> => ipcRenderer.invoke('browser:closeAll'),
     stopAll: (): Promise<boolean> => ipcRenderer.invoke('browser:stopAll'),
     status: (): Promise<BrowserStatus> => ipcRenderer.invoke('browser:status'),
+    camoufoxStatus: (force?: boolean): Promise<CamoufoxStatus> => ipcRenderer.invoke('browser:camoufoxStatus', force),
     downloadChromium: (): Promise<{ ok: boolean; message: string }> => ipcRenderer.invoke('browser:downloadChromium')
   },
   folders: {

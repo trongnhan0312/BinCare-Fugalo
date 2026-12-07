@@ -22,6 +22,7 @@ export function Logs(): JSX.Element {
   const [search, setSearch] = useState('')
   const [autoScroll, setAutoScroll] = useState(true)
   const [confirmClear, setConfirmClear] = useState(false)
+  const [visibleLimit, setVisibleLimit] = useState(200)
   const listRef = useRef<HTMLDivElement>(null)
 
   const entries = useMemo(() => {
@@ -31,11 +32,14 @@ export function Logs(): JSX.Element {
       .filter((l) => (filter === 'all' || l.level === filter) && (!q || l.message.toLowerCase().includes(q) || (l.accountName ?? '').toLowerCase().includes(q)))
   }, [logs, filter, search])
 
+  const visibleEntries = useMemo(() => entries.slice(0, visibleLimit), [entries, visibleLimit])
+
+  const newestId = entries[0]?.id
   useEffect(() => {
     if (autoScroll && listRef.current) {
       listRef.current.scrollTop = 0
     }
-  }, [entries.length, autoScroll])
+  }, [newestId, autoScroll])
 
   const counts = useMemo(() => {
     const c: Record<string, number> = { all: logs.length }
@@ -85,7 +89,7 @@ export function Logs(): JSX.Element {
         </div>
       ) : (
         <div className="log-list" ref={listRef}>
-          {entries.map((l) => (
+          {visibleEntries.map((l) => (
             <div key={l.id} className="log-row">
               <span className="log-time">{fmtDateTime(l.time)}</span>
               <span
@@ -100,6 +104,15 @@ export function Logs(): JSX.Element {
               </span>
             </div>
           ))}
+          {entries.length > visibleLimit && (
+            <button
+              className="btn btn-sm"
+              style={{ alignSelf: 'center', marginTop: 8 }}
+              onClick={() => setVisibleLimit((n) => n + 200)}
+            >
+              Xem thêm ({entries.length - visibleLimit} dòng còn lại)
+            </button>
+          )}
         </div>
       )}
 

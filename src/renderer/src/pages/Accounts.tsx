@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown, ChevronRight, Columns, Copy, Download, Folder, FolderOpen, FolderPlus, FolderX, Globe, GripVertical, KeyRound, Play, Plus, RotateCcw, ScanEye, Search, Square, Trash2, Unlock, Upload, UserPlus, Users, Workflow, X, XCircle } from 'lucide-react'
+import { Check, ChevronDown, ChevronRight, Columns, Copy, Download, Folder, FolderOpen, FolderPlus, FolderX, Globe, GripVertical, KeyRound, Pencil, Play, Plus, RotateCcw, ScanEye, Search, ShieldCheck, Square, Trash2, Unlock, Upload, UserPlus, Users, Workflow, X, XCircle } from 'lucide-react'
 import { useApp } from '../store'
 import {
   ACTION_LABELS,
@@ -19,6 +19,7 @@ import { StatusBadge } from '../components/StatusBadge'
 import { Modal } from '../components/Modal'
 import { ConfirmDialog } from '../components/ConfirmDialog'
 import { EmptyState } from '../components/EmptyState'
+import { ProgressBanners } from '../components/ProgressBanners'
 
 const FILTERS: Array<{ key: 'all' | AccountStatus; label: string }> = [
   { key: 'all', label: 'Tất cả' },
@@ -122,11 +123,8 @@ export function Accounts(): JSX.Element {
   const proxies = useApp((s) => s.proxies)
   const jobs = useApp((s) => s.jobs)
   const openContexts = useApp((s) => s.openContexts)
-  const checkProgress = useApp((s) => s.checkProgress)
-  const scanProgress = useApp((s) => s.scanProgress)
-  const loginProgress = useApp((s) => s.loginProgress)
-  const runProgress = useApp((s) => s.runProgress)
-  const checkpointProgress = useApp((s) => s.checkpointProgress)
+  // Chỉ subscribe boolean để bảng không re-render theo từng tick tiến trình
+  const isRunningJob = useApp((s) => Boolean(s.runProgress?.current))
   const notify = useApp((s) => s.notify)
   const refresh = useApp((s) => s.refresh)
   const settings = useApp((s) => s.settings)
@@ -176,29 +174,51 @@ export function Accounts(): JSX.Element {
   const colWidthsRef = useRef(colWidths)
   colWidthsRef.current = colWidths
 
-  // Kéo cạnh phải của ô tiêu đề để đổi độ rộng cột; thả chuột thì lưu vào cài đặt
+  const resizeCleanupRef = useRef<(() => void) | null>(null)
+  useEffect(() => {
+    return () => {
+      resizeCleanupRef.current?.()
+    }
+  }, [])
+
+  // Kéo cạnh phải của ô tiêu đề để đổi độ rộng cột (throttle qua requestAnimationFrame); thả chuột thì lưu vào cài đặt
   const startResize = (key: AccountColumnKey, e: MouseEvent<HTMLSpanElement>): void => {
     e.preventDefault()
     e.stopPropagation()
+    resizeCleanupRef.current?.()
     const startX = e.clientX
     const startW = colWidthsRef.current[key] ?? 140
     let currentW = startW
-    // Cột Thao tác cần độ rộng tối thiểu để các nút (Đăng nhập, Kiểm tra...) nằm vừa trên 1 hàng
+    let rafId = 0
     const min = key === 'actions' ? 300 : 60
     const onMove = (ev: globalThis.MouseEvent): void => {
       currentW = Math.max(min, Math.min(500, startW + (ev.clientX - startX)))
-      setColWidths((prev) => ({ ...prev, [key]: Math.round(currentW) }))
+      if (!rafId) {
+        rafId = requestAnimationFrame(() => {
+          rafId = 0
+          setColWidths((prev) => ({ ...prev, [key]: Math.round(currentW) }))
+        })
+      }
     }
-    const onUp = (): void => {
+    const cleanup = (): void => {
+      if (rafId) cancelAnimationFrame(rafId)
       window.removeEventListener('mousemove', onMove)
       window.removeEventListener('mouseup', onUp)
       document.body.style.cursor = ''
+      resizeCleanupRef.current = null
+    }
+    const onUp = (): void => {
+      cleanup()
       void window.api.settings.update({ accountColumnWidths: { ...colWidthsRef.current, [key]: Math.round(currentW) } })
     }
+    resizeCleanupRef.current = cleanup
     document.body.style.cursor = 'col-resize'
     window.addEventListener('mousemove', onMove)
     window.addEventListener('mouseup', onUp)
   }
+
+  const [pageSize, setPageSize] = useState<number>(200)
+  const [pageIndex, setPageIndex] = useState<number>(0)
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -214,6 +234,18 @@ export function Accounts(): JSX.Element {
       return a.name.toLowerCase().includes(q) || a.uid.includes(q)
     })
   }, [accounts, search, filter, folderFilter])
+
+  const totalPages = pageSize > 0 ? Math.max(1, Math.ceil(filtered.length / pageSize)) : 1
+  const safePageIndex = Math.min(pageIndex, totalPages - 1)
+  const visibleRows = useMemo(() => {
+    if (pageSize <= 0) return filtered
+    const start = safePageIndex * pageSize
+    return filtered.slice(start, start + pageSize)
+  }, [filtered, pageSize, safePageIndex])
+
+  useEffect(() => {
+    setPageIndex(0)
+  }, [search, filter, folderFilter, pageSize])
 
   // Tra cứu nhanh acc đang có cửa sổ trình duyệt mở (Set thay vì includes trên từng dòng)
   const openSet = useMemo(() => new Set(openContexts), [openContexts])
@@ -231,9 +263,20 @@ export function Accounts(): JSX.Element {
     return m
   }, [accounts])
 
+  // Bản đồ tra cứu O(1) thay vì proxies.find / folders.find O(N×P) mỗi lần render
+  const proxyMap = useMemo(() => new Map(proxies.map((p) => [p.id, p])), [proxies])
+  const folderMap = useMemo(() => new Map(folders.map((f) => [f.id, f.name])), [folders])
+  const folderCountMap = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const a of accounts) {
+      if (a.folderId) counts.set(a.folderId, (counts.get(a.folderId) ?? 0) + 1)
+    }
+    return counts
+  }, [accounts])
+
   const proxyOf = (id: string | null): string => {
     if (!id) return '—'
-    const p = proxies.find((x) => x.id === id)
+    const p = proxyMap.get(id)
     return p ? `${p.host}:${p.port}` : '—'
   }
 
@@ -343,8 +386,10 @@ export function Accounts(): JSX.Element {
     notify(ok ? 'info' : 'error', ok ? `Đã sao chép ${label}` : 'Không sao chép được')
   }
 
-  // Sao chép dữ liệu các acc đang chọn theo định dạng: UID / Pass / Key 2FA / Cookie / Toàn bộ
-  const copySelectedAccounts = async (mode: 'uid' | 'pass' | '2fa' | 'cookie' | 'full'): Promise<void> => {
+  // Sao chép dữ liệu các acc đang chọn theo định dạng: UID / Pass / Key 2FA / Email / Pass Mail / Mail khôi phục / Cookie / Toàn bộ
+  const copySelectedAccounts = async (
+    mode: 'uid' | 'pass' | '2fa' | 'email' | 'emailPassword' | 'backupEmail' | 'cookie' | 'full'
+  ): Promise<void> => {
     const lines = selectedAccounts.map((a) => {
       switch (mode) {
         case 'uid':
@@ -353,6 +398,12 @@ export function Accounts(): JSX.Element {
           return a.fbPassword ?? ''
         case '2fa':
           return a.twoFaSecret ?? ''
+        case 'email':
+          return a.email ?? ''
+        case 'emailPassword':
+          return a.emailPassword ?? ''
+        case 'backupEmail':
+          return a.backupEmail ?? ''
         case 'cookie':
           return a.cookies.map((c) => `${c.name}=${c.value}`).join(';')
         case 'full':
@@ -411,9 +462,33 @@ export function Accounts(): JSX.Element {
   // và không đang có đợt chạy kế hoạch nào khác (popup đóng ngay khi bấm Chạy nên phải chặn chạy đè)
   const enabledJobsCount = jobs.filter((j) => j.enabled).length
   const selRunPlanable =
-    enabledJobsCount > 0 && !runProgress?.current && selectedAccounts.some((a) => a.status !== 'banned' && a.status !== 'dead')
-  // Số acc đang chọn ở trạng thái checkpoint / chờ xét duyệt — để bật mục "Giải checkpoint"
-  const selCheckpointCount = selectedAccounts.filter((a) => a.status === 'checkpoint' || a.status === 'review').length
+    enabledJobsCount > 0 && !isRunningJob && selectedAccounts.some((a) => a.status !== 'banned' && a.status !== 'dead')
+  // Cho phép giải checkpoint trên toàn bộ các tài khoản đang chọn
+  const selCheckpointCount = selectedAccounts.length
+  // Có ít nhất 1 acc đang chọn có Key 2FA để sinh mã TOTP 6 chữ số
+  const selHasTwoFa = selectedAccounts.some((a) => Boolean(a.twoFaSecret?.trim()))
+
+  const doGetTwoFaCodes = async (ids: string[]): Promise<void> => {
+    try {
+      const results = await window.api.accounts.getTwoFaCodes(ids)
+      const valid = results.filter((r) => r.code)
+      if (valid.length === 0) {
+        notify('warn', results[0]?.error ?? 'Tài khoản đã chọn chưa có Key 2FA hợp lệ')
+        return
+      }
+      if (valid.length === 1 && ids.length === 1) {
+        const item = valid[0]
+        await navigator.clipboard.writeText(item.code!)
+        notify('success', `Mã 2FA (${item.name}): ${item.code} (còn ${item.remainingSec}s — đã sao chép)`)
+      } else {
+        const text = valid.map((r) => `${r.uid || r.name}|${r.code}`).join('\n')
+        await navigator.clipboard.writeText(text)
+        notify('success', `Đã sao chép mã 2FA của ${valid.length}/${ids.length} tài khoản (còn ${valid[0].remainingSec}s)`)
+      }
+    } catch (err) {
+      notify('error', err instanceof Error ? err.message : 'Lấy mã 2FA thất bại')
+    }
+  }
 
   // Đóng menu chuột phải khi click ra ngoài / nhấn Escape / cuộn trang / thay đổi kích thước cửa sổ
   useEffect(() => {
@@ -474,6 +549,7 @@ export function Accounts(): JSX.Element {
     const onShortcut = (e: KeyboardEvent): void => {
       // Không can thiệp khi đang gõ trong ô nhập liệu, có modal đang mở hoặc menu thả xuống đang mở
       if ((e.target as HTMLElement).closest('input, textarea, select, .modal-overlay, .quick-menu')) return
+      if (document.querySelector('.modal-overlay')) return
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault()
         setSelected(new Set(filtered.map((a) => a.id)))
@@ -776,8 +852,8 @@ export function Accounts(): JSX.Element {
 
   // ---------- Thư mục ----------
 
-  const folderName = (id: string): string => folders.find((f) => f.id === id)?.name ?? 'Thư mục'
-  const folderCount = (id: string): number => accounts.filter((a) => a.folderId === id).length
+  const folderName = (id: string): string => folderMap.get(id) ?? 'Thư mục'
+  const folderCount = (id: string): number => folderCountMap.get(id) ?? 0
 
   // Tạo thư mục mới từ ô nhập tên trên thanh công cụ
   const createFolder = async (): Promise<void> => {
@@ -831,9 +907,6 @@ export function Accounts(): JSX.Element {
     }
   }
 
-  const progress = checkProgress?.current
-  const progressPct = checkProgress && checkProgress.total > 0 ? Math.round((checkProgress.done / checkProgress.total) * 100) : 0
-
   return (
     <div className="page">
       <PageHeader
@@ -849,17 +922,20 @@ export function Accounts(): JSX.Element {
             </button>
             <button
               className="btn"
-              onClick={() => {
-                void window.api.browser.stopAll().catch(() => undefined)
-                void window.api.browser.closeAll().then((n) =>
+              onClick={async () => {
+                try {
+                  await window.api.browser.stopAll().catch(() => undefined)
+                  const n = await window.api.browser.closeAll()
                   notify('success', n > 0 ? `Đã đóng ${n} cửa sổ trình duyệt` : 'Không có cửa sổ nào đang mở')
-                )
+                } catch (err) {
+                  notify('error', err instanceof Error ? err.message : 'Đóng trình duyệt thất bại')
+                }
               }}
               title="Dừng tất cả + Đóng tất cả cửa sổ trình duyệt"
             >
               <X size={15} /> Đóng browser {openContexts.length > 0 && `(${openContexts.length})`}
             </button>
-            {(batchLogging || loginProgress?.current || loginIds.size > 0) && (
+            {(batchLogging || loginIds.size > 0) && (
               <button
                 className="btn btn-danger"
                 onClick={() => void window.api.browser.stopAll()}
@@ -903,7 +979,7 @@ export function Accounts(): JSX.Element {
               title="Lọc tài khoản theo thư mục"
             >
               <Folder size={14} />
-              {folderFilter ? folderName(folderFilter) : 'Tất cả thư mục'}
+              {folderFilter === 'none' ? 'Chưa xếp thư mục' : folderFilter ? folderName(folderFilter) : 'Tất cả thư mục'}
               <ChevronDown size={13} style={{ opacity: 0.7 }} />
             </button>
             {folderMenuPos &&
@@ -1004,7 +1080,7 @@ export function Accounts(): JSX.Element {
             <button key={f.key} className={`filter-tab ${filter === f.key ? 'active' : ''}`} onClick={() => setFilter(f.key)}>
               {f.label}
               {f.key !== 'all' && (
-                <span style={{ marginLeft: 5, opacity: 0.7 }}>{accounts.filter((a) => a.status === f.key).length}</span>
+                <span style={{ marginLeft: 5, opacity: 0.7 }}>{statusCounts[f.key] ?? 0}</span>
               )}
             </button>
           ))}
@@ -1078,6 +1154,17 @@ export function Accounts(): JSX.Element {
             <button className="btn btn-sm" onClick={() => void doLoginMany([...selected])} disabled={batchLogging || loginIds.size > 0}>
               <KeyRound size={14} /> Đăng nhập ({selected.size})
             </button>
+            <button
+              className="btn btn-sm"
+              onClick={() => void window.api.settings.update({ closeBrowserOnLoginFail: !(settings.closeBrowserOnLoginFail ?? true) })}
+              title="Bật: tự đóng trình duyệt khi đăng nhập thất bại. Tắt: giữ mở cửa sổ trình duyệt để xem lỗi hoặc tự xử lý."
+              style={{
+                borderColor: (settings.closeBrowserOnLoginFail ?? true) ? 'var(--accent)' : 'var(--border)',
+                opacity: (settings.closeBrowserOnLoginFail ?? true) ? 1 : 0.8
+              }}
+            >
+              Tự tắt khi login lỗi: {(settings.closeBrowserOnLoginFail ?? true) ? 'ON' : 'OFF'}
+            </button>
             <button className="btn btn-sm" onClick={() => setProxyOpen(true)} title="Dán danh sách proxy để lưu + phân đều, hoặc chọn proxy đã lưu dùng chung">
               <Globe size={14} /> Gán proxy hàng loạt ({selected.size})
             </button>
@@ -1095,10 +1182,10 @@ export function Accounts(): JSX.Element {
             <button
               className="btn btn-sm"
               onClick={() => void doResolveCheckpointMany([...selected])}
-              disabled={selCheckpointCount === 0}
-              title={selCheckpointCount === 0 ? 'Không có acc checkpoint/chờ xét duyệt trong lựa chọn' : 'Giải checkpoint tự động cho acc checkpoint/chờ xét duyệt đang chọn'}
+              disabled={selected.size === 0}
+              title={`Giải checkpoint cho toàn bộ ${selected.size} tài khoản đang chọn`}
             >
-              <Unlock size={14} /> Giải checkpoint ({selCheckpointCount})
+              <Unlock size={14} /> Giải checkpoint ({selected.size})
             </button>
             {selected.size >= 1 && (
               <button
@@ -1116,123 +1203,8 @@ export function Accounts(): JSX.Element {
         )}
       </div>
 
-      {/* Tiến trình đăng nhập hàng loạt */}
-      {loginProgress && loginProgress.current && (
-        <div className="card" style={{ marginBottom: 16, padding: 14 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 8 }}>
-            <span>
-              Đang đăng nhập <b className="highlight">{loginProgress.current.name}</b>...
-            </span>
-            <span className="muted">
-              {loginProgress.done}/{loginProgress.total} · {loginProgress.total > 0 ? Math.round((loginProgress.done / loginProgress.total) * 100) : 0}%
-            </span>
-          </div>
-          <div className="progress-track">
-            <div
-              className="progress-fill"
-              style={{ width: `${loginProgress.total > 0 ? Math.round((loginProgress.done / loginProgress.total) * 100) : 0}%` }}
-            />
-          </div>
-          <div style={{ marginTop: 10 }}>
-            <button
-              className="btn btn-sm btn-danger"
-              onClick={() => void window.api.browser.stopAll()}
-              title="Yêu cầu dừng đăng nhập hàng loạt — các acc chưa xử lý sẽ không bắt đầu, acc đang xử lý sẽ dừng ở bước kế tiếp"
-            >
-              <Square size={13} /> Dừng đăng nhập hàng loạt
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Tiến trình kiểm tra */}
-      {checkProgress && progress && (
-        <div className="card" style={{ marginBottom: 16, padding: 14 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 8 }}>
-            <span>
-              Đang kiểm tra <b className="highlight">{progress.name}</b>...
-            </span>
-            <span className="muted">
-              {checkProgress.done}/{checkProgress.total} · {progressPct}%
-            </span>
-          </div>
-          <div className="progress-track">
-            <div className="progress-fill" style={{ width: `${progressPct}%` }} />
-          </div>
-        </div>
-      )}
-
-      {/* Tiến trình quét thông tin tài khoản */}
-      {scanProgress && scanProgress.current && (
-        <div className="card" style={{ marginBottom: 16, padding: 14 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 8 }}>
-            <span>
-              Đang quét thông tin <b className="highlight">{scanProgress.current.name}</b>...
-            </span>
-            <span className="muted">
-              {scanProgress.done}/{scanProgress.total} ·{' '}
-              {scanProgress.total > 0 ? Math.round((scanProgress.done / scanProgress.total) * 100) : 0}%
-            </span>
-          </div>
-          <div className="progress-track">
-            <div
-              className="progress-fill"
-              style={{ width: `${scanProgress.total > 0 ? Math.round((scanProgress.done / scanProgress.total) * 100) : 0}%` }}
-            />
-          </div>
-          <div style={{ marginTop: 10 }}>
-            <button
-              className="btn btn-sm btn-danger"
-              onClick={() => void window.api.browser.stopAll()}
-              title="Yêu cầu dừng quét — các acc chưa xử lý sẽ không bắt đầu, acc đang xử lý sẽ dừng ở bước kế tiếp"
-            >
-              <Square size={13} /> Dừng quét
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Tiến trình giải checkpoint */}
-      {checkpointProgress && checkpointProgress.current && (
-        <div className="card" style={{ marginBottom: 16, padding: 14 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 8 }}>
-            <span>
-              Đang giải checkpoint <b className="highlight">{checkpointProgress.current.name}</b>...
-            </span>
-            <span className="muted">
-              {checkpointProgress.done}/{checkpointProgress.total} ·{' '}
-              {checkpointProgress.total > 0 ? Math.round((checkpointProgress.done / checkpointProgress.total) * 100) : 0}%
-            </span>
-          </div>
-          <div className="progress-track">
-            <div
-              className="progress-fill"
-              style={{ width: `${checkpointProgress.total > 0 ? Math.round((checkpointProgress.done / checkpointProgress.total) * 100) : 0}%` }}
-            />
-          </div>
-        </div>
-      )}
-
-      {/* Tiến trình chạy kế hoạch nhanh */}
-      {runProgress && runProgress.current && (
-        <div className="card" style={{ marginBottom: 16, padding: 14 }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: 12.5, marginBottom: 8 }}>
-            <span>
-              Đang chạy kế hoạch trên <b className="highlight">{runProgress.current.name}</b>...
-            </span>
-            <span className="muted">
-              {runProgress.done}/{runProgress.total} ·{' '}
-              {runProgress.total > 0 ? Math.round((runProgress.done / runProgress.total) * 100) : 0}%
-            </span>
-          </div>
-          <div className="progress-track">
-            <div
-              className="progress-fill"
-              style={{ width: `${runProgress.total > 0 ? Math.round((runProgress.done / runProgress.total) * 100) : 0}%` }}
-            />
-          </div>
-        </div>
-      )}
+      {/* Các banner tiến trình tách riêng để không re-render toàn bộ bảng mỗi tick */}
+      <ProgressBanners />
 
       {/* Bảng */}
       {accounts.length === 0 ? (
@@ -1301,7 +1273,7 @@ export function Accounts(): JSX.Element {
               </tr>
             </thead>
             <tbody>
-              {filtered.map((acc) => (
+              {visibleRows.map((acc) => (
                 <tr
                   key={acc.id}
                   onClick={(e) => rowClick(e, acc.id)}
@@ -1528,6 +1500,47 @@ export function Accounts(): JSX.Element {
             </tbody>
           </table>
           </div>
+          {filtered.length > 100 && (
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginTop: 10, fontSize: 12 }}>
+              <span className="muted">
+                Hiển thị {pageSize > 0 ? `${safePageIndex * pageSize + 1}–${Math.min(filtered.length, (safePageIndex + 1) * pageSize)}` : `1–${filtered.length}`} / {filtered.length} tài khoản
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <select
+                  className="select"
+                  style={{ width: 'auto', padding: '4px 8px', fontSize: 12 }}
+                  value={pageSize}
+                  onChange={(e) => setPageSize(Number(e.target.value))}
+                >
+                  <option value={100}>100 / trang</option>
+                  <option value={200}>200 / trang</option>
+                  <option value={500}>500 / trang</option>
+                  <option value={0}>Hiển thị tất cả</option>
+                </select>
+                {pageSize > 0 && totalPages > 1 && (
+                  <>
+                    <button
+                      className="btn btn-sm"
+                      disabled={safePageIndex <= 0}
+                      onClick={() => setPageIndex((p) => Math.max(0, p - 1))}
+                    >
+                      Trước
+                    </button>
+                    <span className="muted">
+                      Trang {safePageIndex + 1}/{totalPages}
+                    </span>
+                    <button
+                      className="btn btn-sm"
+                      disabled={safePageIndex >= totalPages - 1}
+                      onClick={() => setPageIndex((p) => Math.min(totalPages - 1, p + 1))}
+                    >
+                      Sau
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          )}
         </>
       )}
 
@@ -1687,7 +1700,7 @@ export function Accounts(): JSX.Element {
       {/* Menu chuột phải */}
       {ctxMenu &&
         createPortal(
-        <div className="context-menu" style={menuPosition(ctxMenu.x, ctxMenu.y, 240, 540)}>
+        <div className="context-menu" style={menuPosition(ctxMenu.x, ctxMenu.y, 240, 660)}>
           <div className="context-menu-header">{selected.size} acc đã chọn</div>
           <button
             className="context-menu-item"
@@ -1713,17 +1726,30 @@ export function Accounts(): JSX.Element {
           >
             <ScanEye size={14} /> Quét thông tin tài khoản
           </button>
+          {selected.size === 1 && selectedAccounts[0] && (
+            <button
+              className="context-menu-item"
+              onClick={() => runMenuAction(() => setEditAcc(selectedAccounts[0]))}
+              title="Mở hộp thoại chỉnh sửa / cập nhật lại thông tin của tài khoản đang chọn"
+            >
+              <Pencil size={14} /> Cập nhật thông tin tài khoản
+            </button>
+          )}
           <button
             className="context-menu-item"
-            disabled={selCheckpointCount === 0}
-            title={
-              selCheckpointCount === 0
-                ? 'Không có acc nào đang chọn ở trạng thái checkpoint/chờ xét duyệt'
-                : `Giải checkpoint 282 cho ${selCheckpointCount} acc (tự xác minh danh tính + đọc mã email nếu có) — loại 956 (nghi bị hack) phải mở khóa thủ công bằng thiết bị từng dùng`
-            }
+            disabled={!selHasTwoFa}
+            title={selHasTwoFa ? 'Tạo mã 2FA (6 số TOTP) từ Key 2FA và sao chép vào clipboard' : 'Các tài khoản đã chọn chưa có Key 2FA'}
+            onClick={() => runMenuAction(() => void doGetTwoFaCodes([...selected]))}
+          >
+            <ShieldCheck size={14} /> Lấy mã 2FA
+          </button>
+          <button
+            className="context-menu-item"
+            disabled={selected.size === 0}
+            title={`Giải checkpoint cho toàn bộ ${selected.size} tài khoản đang chọn`}
             onClick={() => runMenuAction(() => void doResolveCheckpointMany([...selected]))}
           >
-            <Unlock size={14} /> Giải checkpoint
+            <Unlock size={14} /> Giải checkpoint ({selected.size})
           </button>
           <button
             className="context-menu-item"
@@ -1767,6 +1793,15 @@ export function Accounts(): JSX.Element {
           </button>
           <button className="context-menu-item" onClick={() => runMenuAction(() => void copySelectedAccounts('2fa'))}>
             <Copy size={14} /> Key 2FA
+          </button>
+          <button className="context-menu-item" onClick={() => runMenuAction(() => void copySelectedAccounts('email'))}>
+            <Copy size={14} /> Email
+          </button>
+          <button className="context-menu-item" onClick={() => runMenuAction(() => void copySelectedAccounts('emailPassword'))}>
+            <Copy size={14} /> Pass Mail
+          </button>
+          <button className="context-menu-item" onClick={() => runMenuAction(() => void copySelectedAccounts('backupEmail'))}>
+            <Copy size={14} /> Mail khôi phục
           </button>
           <button className="context-menu-item" onClick={() => runMenuAction(() => void copySelectedAccounts('cookie'))}>
             <Copy size={14} /> Cookie
@@ -2266,28 +2301,28 @@ function AssignProxyModal({
 
           {/* Chọn chế độ phân bổ */}
           {parsed.length > 0 && (
-            <div style={{ marginTop: 12, padding: '10px 12px', background: '#f8fafc', border: '1px solid #e5e7eb', borderRadius: 6 }}>
+            <div style={{ marginTop: 12, padding: '10px 12px', background: 'var(--panel)', border: '1px solid var(--border)', borderRadius: 6 }}>
               <label style={{ fontSize: 12, fontWeight: 600, display: 'block', marginBottom: 8 }}>📦 Chế độ phân bổ proxy cho {ids.length} tài khoản:</label>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: assignMode === 'sequential' ? '#eff6ff' : 'transparent' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: assignMode === 'sequential' ? 'rgba(99,102,241,0.16)' : 'transparent' }}>
                   <input type='radio' name='assignMode' checked={assignMode === 'sequential'} onChange={() => setAssignMode('sequential')} />
                   <div>
                     <b>1 acc = 1 proxy riêng</b> (Tuần tự)
-                    <div style={{ fontSize: 11, color: '#888' }}>Mỗi acc nhận 1 proxy riêng. Proxy hết thì acc còn lại không được gán.</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-faint)' }}>Mỗi acc nhận 1 proxy riêng. Proxy hết thì acc còn lại không được gán.</div>
                   </div>
                 </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: assignMode === 'roundrobin' ? '#eff6ff' : 'transparent' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: assignMode === 'roundrobin' ? 'rgba(99,102,241,0.16)' : 'transparent' }}>
                   <input type='radio' name='assignMode' checked={assignMode === 'roundrobin'} onChange={() => setAssignMode('roundrobin')} />
                   <div>
                     <b>Vòng tròn</b> (Nhiều acc dùng chung proxy theo vòng)
-                    <div style={{ fontSize: 11, color: '#888' }}>15 proxy, 20 acc → acc 1-15: proxy 1-15, acc 16-20: proxy 1-5 (lặp lại)</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-faint)' }}>15 proxy, 20 acc → acc 1-15: proxy 1-15, acc 16-20: proxy 1-5 (lặp lại)</div>
                   </div>
                 </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: assignMode === 'shared' ? '#eff6ff' : 'transparent' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: assignMode === 'shared' ? 'rgba(99,102,241,0.16)' : 'transparent' }}>
                   <input type='radio' name='assignMode' checked={assignMode === 'shared'} onChange={() => setAssignMode('shared')} />
                   <div>
                     <b>1 proxy dùng chung</b> (Tất cả acc dùng 1 proxy)
-                    <div style={{ fontSize: 11, color: '#888' }}>Tất cả acc dùng chung proxy đầu tiên trong danh sách</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-faint)' }}>Tất cả acc dùng chung proxy đầu tiên trong danh sách</div>
                   </div>
                 </label>
               </div>
@@ -2317,22 +2352,22 @@ function AssignProxyModal({
               </button>
             </span>
           </label>
-          <div style={{ border: '1px solid #e5e7eb', borderRadius: 6, maxHeight: 180, overflowY: 'auto', background: '#fafafa' }}>
+          <div style={{ border: '1px solid var(--border)', borderRadius: 6, maxHeight: 180, overflowY: 'auto', background: 'var(--panel)' }}>
             {/* Checkbox gỡ proxy */}
             <label
-              style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', cursor: 'pointer', borderBottom: '1px solid #eee', fontSize: 12 }}
+              style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 10px', cursor: 'pointer', borderBottom: '1px solid var(--border)', fontSize: 12 }}
             >
               <input
                 type="checkbox"
                 checked={proxyId === '' && savedProxyIds.size === 0}
                 onChange={() => { setProxyId(''); setSavedProxyIds(new Set()) }}
               />
-              <span style={{ color: '#888' }}>— Không dùng proxy — (Gỡ proxy khỏi acc)</span>
+              <span style={{ color: 'var(--text-faint)' }}>— Không dùng proxy — (Gỡ proxy khỏi acc)</span>
             </label>
             {proxies.map((p) => (
               <label
                 key={p.id}
-                style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 10px', cursor: 'pointer', borderBottom: '1px solid #f0f0f0', fontSize: 12 }}
+                style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '5px 10px', cursor: 'pointer', borderBottom: '1px solid rgba(255,255,255,0.05)', fontSize: 12 }}
               >
                 <input
                   type="checkbox"
@@ -2349,7 +2384,7 @@ function AssignProxyModal({
                 />
                 <span style={{ flex: 1 }}>
                   <span style={{ fontFamily: 'monospace' }}>{p.host}:{p.port}</span>
-                  <span style={{ color: '#888', marginLeft: 6 }}>{p.protocol.toUpperCase()}</span>
+                  <span style={{ color: 'var(--text-faint)', marginLeft: 6 }}>{p.protocol.toUpperCase()}</span>
                   {p.status === 'ok' && <span style={{ color: '#22c55e', marginLeft: 4 }}>✓ {p.latencyMs}ms</span>}
                   {p.status === 'fail' && <span style={{ color: '#ef4444', marginLeft: 4 }}>✗</span>}
                 </span>
@@ -2360,28 +2395,28 @@ function AssignProxyModal({
 
           {/* Chọn chế độ phân bổ khi nhiều proxy được chọn */}
           {savedProxyIds.size > 1 && (
-            <div style={{ marginTop: 12, padding: '10px 12px', background: '#f8fafc', border: '1px solid #e5e7eb', borderRadius: 6 }}>
+            <div style={{ marginTop: 12, padding: '10px 12px', background: 'var(--panel)', border: '1px solid var(--border)', borderRadius: 6 }}>
               <label style={{ fontSize: 12, fontWeight: 600, display: 'block', marginBottom: 8 }}>📦 Chế độ phân bổ {savedProxyIds.size} proxy cho {ids.length} tài khoản:</label>
               <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: savedAssignMode === 'roundrobin' ? '#eff6ff' : 'transparent' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: savedAssignMode === 'roundrobin' ? 'rgba(99,102,241,0.16)' : 'transparent' }}>
                   <input type="radio" name="savedAssignMode" checked={savedAssignMode === 'roundrobin'} onChange={() => setSavedAssignMode('roundrobin')} />
                   <div>
                     <b>Vòng tròn</b> (Mặc định)
-                    <div style={{ fontSize: 11, color: '#888' }}>Proxy lặp lại khi hết — mỗi acc có IP riêng, proxy nào cũng được dùng</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-faint)' }}>Proxy lặp lại khi hết — mỗi acc có IP riêng, proxy nào cũng được dùng</div>
                   </div>
                 </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: savedAssignMode === 'sequential' ? '#eff6ff' : 'transparent' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: savedAssignMode === 'sequential' ? 'rgba(99,102,241,0.16)' : 'transparent' }}>
                   <input type="radio" name="savedAssignMode" checked={savedAssignMode === 'sequential'} onChange={() => setSavedAssignMode('sequential')} />
                   <div>
                     <b>Tuần tự</b>
-                    <div style={{ fontSize: 11, color: '#888' }}>Mỗi acc 1 proxy riêng — proxy hết thì acc còn lại không được gán</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-faint)' }}>Mỗi acc 1 proxy riêng — proxy hết thì acc còn lại không được gán</div>
                   </div>
                 </label>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: savedAssignMode === 'shared' ? '#eff6ff' : 'transparent' }}>
+                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, cursor: 'pointer', padding: '4px 8px', borderRadius: 4, background: savedAssignMode === 'shared' ? 'rgba(99,102,241,0.16)' : 'transparent' }}>
                   <input type="radio" name="savedAssignMode" checked={savedAssignMode === 'shared'} onChange={() => setSavedAssignMode('shared')} />
                   <div>
                     <b>Dùng chung</b>
-                    <div style={{ fontSize: 11, color: '#888' }}>Tất cả acc dùng proxy đầu tiên trong danh sách đã chọn</div>
+                    <div style={{ fontSize: 11, color: 'var(--text-faint)' }}>Tất cả acc dùng proxy đầu tiên trong danh sách đã chọn</div>
                   </div>
                 </label>
               </div>
@@ -2398,6 +2433,8 @@ function AssignProxyModal({
 function EditAccountModal({ acc, onClose }: { acc: Account | null; onClose: () => void }): JSX.Element | null {
   const notify = useApp((s) => s.notify)
   const [name, setName] = useState('')
+  const [uid, setUid] = useState('')
+  const [cookieText, setCookieText] = useState('')
   const [ageDays, setAgeDays] = useState(0)
   const [notes, setNotes] = useState('')
   const [status, setStatus] = useState<AccountStatus>('pending')
@@ -2410,11 +2447,11 @@ function EditAccountModal({ acc, onClose }: { acc: Account | null; onClose: () =
   const [fbName, setFbName] = useState('')
   const [friends, setFriends] = useState<number | undefined>(undefined)
 
-  // Đồng bộ khi mở modal với tài khoản khác
-  const [lastAccId, setLastAccId] = useState<string | null>(null)
-  if (acc && acc.id !== lastAccId) {
-    setLastAccId(acc.id)
+  useEffect(() => {
+    if (!acc) return
     setName(acc.name)
+    setUid(acc.uid ?? '')
+    setCookieText((acc.cookies ?? []).map((c) => `${c.name}=${c.value}`).join('; '))
     setAgeDays(acc.ageDays)
     setNotes(acc.notes)
     setStatus(acc.status)
@@ -2426,28 +2463,59 @@ function EditAccountModal({ acc, onClose }: { acc: Account | null; onClose: () =
     setBackupEmail(acc.backupEmail ?? '')
     setFbName(acc.fbName ?? '')
     setFriends(acc.friends ?? undefined)
-  }
+  }, [acc])
 
   if (!acc) return null
 
   const submit = async (): Promise<void> => {
     try {
+      const trimmedCookie = cookieText.trim()
+      const origCookieStr = (acc.cookies ?? []).map((c) => `${c.name}=${c.value}`).join('; ').trim()
+      let nextCookies = acc.cookies
+      if (trimmedCookie !== origCookieStr) {
+        if (!trimmedCookie) {
+          nextCookies = []
+        } else {
+          const skip = new Set(['expires', 'max-age', 'path', 'domain', 'secure', 'httponly', 'samesite', 'priority', 'partitioned'])
+          const parsed: Account['cookies'] = []
+          const regex = /([^=;\s]+)=([^;]*)/g
+          let m: RegExpExecArray | null
+          while ((m = regex.exec(trimmedCookie)) !== null) {
+            const cName = m[1].trim()
+            const cVal = m[2].trim().replace(/^"(.*)"$/, '$1')
+            if (!cName || skip.has(cName.toLowerCase())) continue
+            parsed.push({
+              name: cName,
+              value: cVal,
+              domain: '.facebook.com',
+              path: '/',
+              httpOnly: false,
+              secure: true,
+              sameSite: 'None'
+            })
+          }
+          nextCookies = parsed
+        }
+      }
+
       await window.api.accounts.update({
         ...acc,
         name: name.trim() || acc.name,
+        uid: uid.trim(),
+        cookies: nextCookies,
         ageDays: Number(ageDays) || 0,
         notes,
         status,
-        email,
+        email: email.trim(),
         emailPassword,
         fbPassword,
-        twoFaSecret,
-        token,
-        backupEmail,
-        fbName,
+        twoFaSecret: twoFaSecret.trim(),
+        token: token.trim(),
+        backupEmail: backupEmail.trim(),
+        fbName: fbName.trim() || undefined,
         friends
       })
-      notify('success', 'Đã cập nhật tài khoản')
+      notify('success', 'Đã cập nhật thông tin tài khoản')
       onClose()
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Cập nhật thất bại')
@@ -2458,7 +2526,7 @@ function EditAccountModal({ acc, onClose }: { acc: Account | null; onClose: () =
     <Modal
       open={!!acc}
       onClose={onClose}
-      title="Sửa tài khoản"
+      title="Cập nhật thông tin tài khoản"
       subtitle={acc.uid ? `UID: ${acc.uid}` : undefined}
       footer={
         <>
@@ -2477,10 +2545,14 @@ function EditAccountModal({ acc, onClose }: { acc: Account | null; onClose: () =
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} />
         </div>
         <div className="field">
+          <label>UID Facebook</label>
+          <input className="input cell-mono" value={uid} onChange={(e) => setUid(e.target.value)} placeholder="1000..." />
+        </div>
+        <div className="field">
           <label>Tuổi acc (ngày)</label>
           <input className="input" type="number" min={0} value={ageDays} onChange={(e) => setAgeDays(Number(e.target.value))} />
         </div>
-        <div className="field full">
+        <div className="field">
           <label>Trạng thái</label>
           <select className="select" value={status} onChange={(e) => setStatus(e.target.value as AccountStatus)}>
             {(Object.keys(STATUS_META) as AccountStatus[]).map((s) => (
@@ -2489,6 +2561,16 @@ function EditAccountModal({ acc, onClose }: { acc: Account | null; onClose: () =
               </option>
             ))}
           </select>
+        </div>
+        <div className="field full">
+          <label>Cookie (c_user=...; xs=...; fr=...)</label>
+          <textarea
+            className="textarea mono"
+            rows={2}
+            value={cookieText}
+            onChange={(e) => setCookieText(e.target.value)}
+            placeholder="c_user=...; xs=...; fr=...; datr=..."
+          />
         </div>
         <div className="field full">
           <label>Ghi chú</label>
@@ -2530,7 +2612,13 @@ function EditAccountModal({ acc, onClose }: { acc: Account | null; onClose: () =
         </div>
         <div className="field">
           <label>Số bạn bè (tự quét khi đăng nhập)</label>
-          <input className="input" type="number" min={0} value={friends ?? ''} onChange={(e) => setFriends(Number(e.target.value) || undefined)} />
+          <input
+            className="input"
+            type="number"
+            min={0}
+            value={friends ?? ''}
+            onChange={(e) => setFriends(e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)))}
+          />
         </div>
       </div>
     </Modal>

@@ -18,12 +18,15 @@ interface AppState {
   // Id các tài khoản đang có cửa sổ trình duyệt được giữ mở
   openContexts: string[]
   ready: boolean
+  initError: string | null
   toasts: Toast[]
   checkProgress: CheckProgressEvent | null
   scanProgress: ScanProgressEvent | null
   loginProgress: LoginProgressEvent | null
   runProgress: RunProgressEvent | null
   checkpointProgress: CheckpointProgressEvent | null
+  longSessionRunning: boolean
+  setLongSessionRunning: (running: boolean) => void
   hydrate: () => Promise<void>
   refresh: () => Promise<void>
   notify: (type: Toast['type'], message: string) => void
@@ -31,6 +34,8 @@ interface AppState {
 }
 
 let toastSeq = 0
+// Lưu danh sách hàm hủy listener IPC để tránh nhân đôi listener khi Vite HMR reload module
+let ipcUnsubs: Array<() => void> = []
 
 export const useApp = create<AppState>()((set, get) => {
   const applySnapshot = (s: Snapshot): void => {
@@ -60,26 +65,29 @@ export const useApp = create<AppState>()((set, get) => {
     applySnapshot({ accounts, deletedAccounts, proxies, logs, jobs, folders, settings, openContexts })
   }
 
-  // Đăng ký lắng nghe sự kiện đẩy từ main
-  window.api.on<Snapshot>('store-updated', applySnapshot)
-  window.api.on<LogEntry>('log', (entry) => {
-    set((s) => ({ logs: [...s.logs.slice(-1999), entry] }))
-  })
-  window.api.on<CheckProgressEvent>('check-progress', (e) => {
-    set({ checkProgress: e })
-  })
-  window.api.on<ScanProgressEvent>('scan-progress', (e) => {
-    set({ scanProgress: e })
-  })
-  window.api.on<LoginProgressEvent>('login-progress', (e) => {
-    set({ loginProgress: e })
-  })
-  window.api.on<RunProgressEvent>('run-progress', (e) => {
-    set({ runProgress: e })
-  })
-  window.api.on<CheckpointProgressEvent>('checkpoint-progress', (e) => {
-    set({ checkpointProgress: e })
-  })
+  // Hủy listener cũ (nếu có) trước khi đăng ký mới — chống chồng chéo sự kiện khi HMR
+  for (const off of ipcUnsubs) off()
+  ipcUnsubs = [
+    window.api.on<Snapshot>('store-updated', applySnapshot),
+    window.api.on<LogEntry>('log', (entry) => {
+      set((s) => ({ logs: [...s.logs.slice(-1999), entry] }))
+    }),
+    window.api.on<CheckProgressEvent>('check-progress', (e) => {
+      set({ checkProgress: e })
+    }),
+    window.api.on<ScanProgressEvent>('scan-progress', (e) => {
+      set({ scanProgress: e })
+    }),
+    window.api.on<LoginProgressEvent>('login-progress', (e) => {
+      set({ loginProgress: e })
+    }),
+    window.api.on<RunProgressEvent>('run-progress', (e) => {
+      set({ runProgress: e })
+    }),
+    window.api.on<CheckpointProgressEvent>('checkpoint-progress', (e) => {
+      set({ checkpointProgress: e })
+    })
+  ]
 
   return {
     accounts: [],
@@ -91,16 +99,24 @@ export const useApp = create<AppState>()((set, get) => {
     settings: { ...DEFAULT_SETTINGS },
     openContexts: [],
     ready: false,
+    initError: null,
     toasts: [],
     checkProgress: null,
     scanProgress: null,
     loginProgress: null,
     runProgress: null,
     checkpointProgress: null,
+    longSessionRunning: false,
+    setLongSessionRunning: (running) => set({ longSessionRunning: running }),
 
     hydrate: async () => {
-      await refresh()
-      set({ ready: true })
+      try {
+        set({ initError: null })
+        await refresh()
+        set({ ready: true })
+      } catch (err) {
+        set({ initError: err instanceof Error ? err.message : 'Không thể tải dữ liệu từ tiến trình chính' })
+      }
     },
 
     refresh,

@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import { LayoutDashboard, ScrollText, Settings, Globe, Users, Play, Trash2, X } from 'lucide-react'
 import { useApp } from '../store'
 import type { PageKey } from '../utils'
@@ -21,6 +20,7 @@ interface SidebarProps {
 export function Sidebar({ page, onNavigate }: SidebarProps): JSX.Element {
   const accounts = useApp((s) => s.accounts)
   const deletedAccounts = useApp((s) => s.deletedAccounts)
+  const notify = useApp((s) => s.notify)
   const liveCount = accounts.filter((a) => a.status === 'live').length
   const total = accounts.length
 
@@ -48,7 +48,7 @@ export function Sidebar({ page, onNavigate }: SidebarProps): JSX.Element {
               <Icon size={17} strokeWidth={2} />
               {item.label}
               {item.key === 'trash' && deletedAccounts.length > 0 && (
-                <span style={{ marginLeft: 'auto', background: 'var(--danger, #e55)', color: '#fff', borderRadius: 10, padding: '1px 7px', fontSize: 11, fontWeight: 600 }}>
+                <span style={{ marginLeft: 'auto', background: 'var(--red)', color: '#fff', borderRadius: 10, padding: '1px 7px', fontSize: 11, fontWeight: 600 }}>
                   {deletedAccounts.length}
                 </span>
               )}
@@ -61,12 +61,14 @@ export function Sidebar({ page, onNavigate }: SidebarProps): JSX.Element {
         <button
           className="btn btn-sm"
           style={{ width: '100%', marginBottom: 8, fontSize: 11 }}
-          onClick={() => {
-            void window.api.browser.stopAll().catch(() => undefined)
-            void window.api.browser.closeAll().then((n) => {
-              // Không có notify ở sidebar — dùng alert đơn giản
-              if (n > 0) alert(`Đã đóng ${n} cửa sổ trình duyệt`)
-            })
+          onClick={async () => {
+            try {
+              await window.api.browser.stopAll().catch(() => undefined)
+              const n = await window.api.browser.closeAll()
+              notify('info', n > 0 ? `Đã dừng và đóng ${n} cửa sổ trình duyệt` : 'Đã gửi lệnh dừng tất cả thao tác')
+            } catch (err) {
+              notify('error', err instanceof Error ? err.message : 'Không thể đóng trình duyệt')
+            }
           }}
           title="Dừng tất cả + Đóng tất cả cửa sổ trình duyệt"
         >

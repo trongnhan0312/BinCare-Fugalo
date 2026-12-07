@@ -21,7 +21,21 @@ export function ConfirmDialog({
   onCancel
 }: ConfirmDialogProps): JSX.Element | null {
   return (
-    <Modal open={open} onClose={onCancel} title={title}>
+    <Modal
+      open={open}
+      onClose={onCancel}
+      title={title}
+      footer={
+        <>
+          <button className="btn" onClick={onCancel}>
+            Hủy
+          </button>
+          <button className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`} onClick={onConfirm}>
+            {confirmLabel}
+          </button>
+        </>
+      }
+    >
       <div style={{ display: 'flex', gap: 12, alignItems: 'flex-start' }}>
         <div
           style={{
@@ -42,14 +56,6 @@ export function ConfirmDialog({
         <div className="muted" style={{ fontSize: 13.5, paddingTop: 3 }}>
           {message}
         </div>
-      </div>
-      <div className="modal-footer">
-        <button className="btn" onClick={onCancel}>
-          Hủy
-        </button>
-        <button className={`btn ${danger ? 'btn-danger' : 'btn-primary'}`} onClick={onConfirm}>
-          {confirmLabel}
-        </button>
       </div>
     </Modal>
   )

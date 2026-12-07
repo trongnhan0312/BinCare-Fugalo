@@ -77,7 +77,7 @@ export function parseProxies(text: string): NewProxyInput[] {
     if (parts.length < 2) continue
     const host = parts[0]
     const port = Number(parts[1])
-    if (!host || !port) continue
+    if (!host || !Number.isInteger(port) || port < 1 || port > 65535) continue
     const [username = '', password = ''] = parts.length >= 4 ? [parts[2], parts.slice(3).join(':')] : []
     out.push({ protocol, host, port, username, password })
   }

@@ -7,9 +7,10 @@
 // Phát hiện CAPTCHA Meta/Facebook trong quá trình đăng nhập/check, chụp ảnh màn hình,
 // gửi cho AI phân tích và tự bấm nút đúng.
 
-import type { Page } from 'playwright-core'
+import type { Frame, Page } from 'playwright-core'
 import { randInt, sleep } from '../utils'
 import { addLog, getSettings } from '../store'
+import { isStopRequested } from './browser'
 
 // Pattern nhận diện CAPTCHA Meta/Facebook
 const CAPTCHA_PATTERNS = [
@@ -95,17 +96,20 @@ Respond ONLY with valid JSON (no markdown, no code blocks):
   "confidence": 0.85
 }`
 
+const AI_FETCH_TIMEOUT_MS = 30_000
+
 // ===== Provider 1: Groq (miễn phí, nhanh) =====
-async function analyzeWithGroq(screenshotBase64: string, apiKey: string): Promise<CaptchaAnalysis | null> {
+async function analyzeWithGroq(screenshotBase64: string, apiKey: string, accountName: string): Promise<CaptchaAnalysis | null> {
   try {
     const response = await fetch('https://api.groq.com/openai/v1/chat/completions', {
       method: 'POST',
+      signal: AbortSignal.timeout(AI_FETCH_TIMEOUT_MS),
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${apiKey}`
       },
       body: JSON.stringify({
-        model: 'llama-3.2-90b-vision-preview',
+        model: 'meta-llama/llama-4-scout-17b-16e-instruct',
         max_tokens: 800,
         messages: [
           { role: 'system', content: SYSTEM_PROMPT },
@@ -119,20 +123,30 @@ async function analyzeWithGroq(screenshotBase64: string, apiKey: string): Promis
         ]
       })
     })
-    if (!response.ok) return null
+    if (!response.ok) {
+      addLog('warn', `[${accountName}] [captcha] Groq HTTP ${response.status}`)
+      return null
+    }
     const data = await response.json() as { choices?: Array<{ message?: { content?: string } }> }
     return parseAiResponse(data.choices?.[0]?.message?.content)
-  } catch { return null }
+  } catch (err) {
+    addLog('warn', `[${accountName}] [captcha] Lỗi Groq: ${(err instanceof Error ? err.message : String(err)).slice(0, 100)}`)
+    return null
+  }
 }
 
 // ===== Provider 2: Google Gemini Flash (free tier) =====
-async function analyzeWithGemini(screenshotBase64: string, apiKey: string): Promise<CaptchaAnalysis | null> {
+async function analyzeWithGemini(screenshotBase64: string, apiKey: string, accountName: string): Promise<CaptchaAnalysis | null> {
   try {
     const response = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-flash:generateContent?key=${apiKey}`,
+      'https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent',
       {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        signal: AbortSignal.timeout(AI_FETCH_TIMEOUT_MS),
+        headers: {
+          'Content-Type': 'application/json',
+          'x-goog-api-key': apiKey
+        },
         body: JSON.stringify({
           contents: [{
             parts: [
@@ -144,11 +158,17 @@ async function analyzeWithGemini(screenshotBase64: string, apiKey: string): Prom
         })
       }
     )
-    if (!response.ok) return null
+    if (!response.ok) {
+      addLog('warn', `[${accountName}] [captcha] Gemini HTTP ${response.status}`)
+      return null
+    }
     const data = await response.json() as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> }
     const text = data.candidates?.[0]?.content?.parts?.[0]?.text
     return parseAiResponse(text)
-  } catch { return null }
+  } catch (err) {
+    addLog('warn', `[${accountName}] [captcha] Lỗi Gemini: ${(err instanceof Error ? err.message : String(err)).slice(0, 100)}`)
+    return null
+  }
 }
 
 // ===== Provider 3: Local heuristic (không cần API) =====
@@ -208,13 +228,13 @@ function parseAiResponse(text: string | undefined): CaptchaAnalysis | null {
 // ===== Main analysis function =====
 async function analyzeCaptchaWithAI(page: Page, accountName: string, screenshotBase64: string): Promise<CaptchaAnalysis | null> {
   const settings = getSettings()
-  const groqKey = settings.captchaApiKey // Dùng cùng field cho cả Groq và Gemini
-  const geminiKey = (settings as Record<string, unknown>)['geminiApiKey'] as string | undefined
+  const groqKey = settings.captchaApiKey?.trim()
+  const geminiKey = settings.geminiApiKey?.trim()
 
   // Thử Groq trước (nhanh, miễn phí)
   if (groqKey) {
     addLog('info', `[${accountName}] [captcha] Thử Groq (Llama Vision)...`)
-    const result = await analyzeWithGroq(screenshotBase64, groqKey)
+    const result = await analyzeWithGroq(screenshotBase64, groqKey, accountName)
     if (result && result.confidence >= 0.3) {
       addLog('info', `[${accountName}] [captcha] Groq OK: type=${result.type} conf=${result.confidence}`)
       return result
@@ -224,7 +244,7 @@ async function analyzeCaptchaWithAI(page: Page, accountName: string, screenshotB
   // Thử Gemini
   if (geminiKey) {
     addLog('info', `[${accountName}] [captcha] Thử Gemini Flash...`)
-    const result = await analyzeWithGemini(screenshotBase64, geminiKey)
+    const result = await analyzeWithGemini(screenshotBase64, geminiKey, accountName)
     if (result && result.confidence >= 0.3) {
       addLog('info', `[${accountName}] [captcha] Gemini OK: type=${result.type} conf=${result.confidence}`)
       return result
@@ -240,18 +260,32 @@ async function analyzeCaptchaWithAI(page: Page, accountName: string, screenshotB
   return result
 }
 
+function getCaptchaSearchScopes(page: Page): Array<Page | Frame> {
+  const captchaFrames = page.frames().filter((f) => /captcha|arkose|funcaptcha/i.test(f.url()))
+  return [...captchaFrames, page]
+}
+
 // ===== Execute actions =====
 async function executeActions(page: Page, actions: CaptchaAnalysis['actions'], accountName: string): Promise<void> {
+  const scopes = getCaptchaSearchScopes(page)
   for (const action of actions) {
+    if (isStopRequested()) return
     switch (action.type) {
       case 'arrow_left': {
-        const count = action.count ?? 1
-        const delay = action.delayMs ?? 800
+        const count = Math.max(1, Math.min(15, Math.round(action.count ?? 1)))
+        const delay = Math.max(100, Math.min(5000, Math.round(action.delayMs ?? 800)))
         for (let i = 0; i < count; i++) {
-          const leftBtn = page.locator('button:has-text("←"), div[role="button"]:has-text("←"), [aria-label*="left" i], [aria-label*="trái" i]').first()
-          if ((await leftBtn.count().catch(() => 0)) > 0) {
-            await leftBtn.click().catch(() => undefined)
-          } else {
+          if (isStopRequested()) return
+          let clicked = false
+          for (const scope of scopes) {
+            const leftBtn = scope.locator('button:has-text("←"), div[role="button"]:has-text("←"), [aria-label*="left" i], [aria-label*="trái" i]').first()
+            if ((await leftBtn.count().catch(() => 0)) > 0) {
+              await leftBtn.click().catch(() => undefined)
+              clicked = true
+              break
+            }
+          }
+          if (!clicked) {
             await page.keyboard.press('ArrowLeft').catch(() => undefined)
           }
           addLog('info', `[${accountName}] [captcha] ← (${i + 1}/${count})`)
@@ -260,13 +294,20 @@ async function executeActions(page: Page, actions: CaptchaAnalysis['actions'], a
         break
       }
       case 'arrow_right': {
-        const count = action.count ?? 1
-        const delay = action.delayMs ?? 800
+        const count = Math.max(1, Math.min(15, Math.round(action.count ?? 1)))
+        const delay = Math.max(100, Math.min(5000, Math.round(action.delayMs ?? 800)))
         for (let i = 0; i < count; i++) {
-          const rightBtn = page.locator('button:has-text("→"), div[role="button"]:has-text("→"), [aria-label*="right" i], [aria-label*="phải" i]').first()
-          if ((await rightBtn.count().catch(() => 0)) > 0) {
-            await rightBtn.click().catch(() => undefined)
-          } else {
+          if (isStopRequested()) return
+          let clicked = false
+          for (const scope of scopes) {
+            const rightBtn = scope.locator('button:has-text("→"), div[role="button"]:has-text("→"), [aria-label*="right" i], [aria-label*="phải" i]').first()
+            if ((await rightBtn.count().catch(() => 0)) > 0) {
+              await rightBtn.click().catch(() => undefined)
+              clicked = true
+              break
+            }
+          }
+          if (!clicked) {
             await page.keyboard.press('ArrowRight').catch(() => undefined)
           }
           addLog('info', `[${accountName}] [captcha] → (${i + 1}/${count})`)
@@ -278,8 +319,10 @@ async function executeActions(page: Page, actions: CaptchaAnalysis['actions'], a
         if (action.x != null && action.y != null) {
           const viewport = page.viewportSize()
           if (viewport) {
-            const x = Math.round(action.x * viewport.width)
-            const y = Math.round(action.y * viewport.height)
+            const rx = Math.max(0, Math.min(1, Number(action.x) || 0))
+            const ry = Math.max(0, Math.min(1, Number(action.y) || 0))
+            const x = Math.round(rx * viewport.width)
+            const y = Math.round(ry * viewport.height)
             await page.mouse.click(x, y).catch(() => undefined)
             addLog('info', `[${accountName}] [captcha] Click (${x}, ${y})`)
           }
@@ -294,19 +337,25 @@ async function executeActions(page: Page, actions: CaptchaAnalysis['actions'], a
           'div[role="button"]:has-text("Gửi")', 'div[role="button"]:has-text("Submit")',
           '#captcha_submit', '#submit-button'
         ]
-        for (const sel of submitSelectors) {
-          const btn = page.locator(sel).first()
-          if ((await btn.count().catch(() => 0)) > 0 && (await btn.isVisible().catch(() => false))) {
-            await btn.click().catch(() => undefined)
-            addLog('info', `[${accountName}] [captcha] Submit`)
-            break
+        let submitted = false
+        for (const scope of scopes) {
+          if (submitted) break
+          for (const sel of submitSelectors) {
+            const btn = scope.locator(sel).first()
+            if ((await btn.count().catch(() => 0)) > 0 && (await btn.isVisible().catch(() => false))) {
+              await btn.click().catch(() => undefined)
+              addLog('info', `[${accountName}] [captcha] Submit`)
+              submitted = true
+              break
+            }
           }
         }
         await sleep(randInt(2000, 4000))
         break
       }
       case 'wait': {
-        await sleep(action.delayMs ?? 3000)
+        const delay = Math.max(100, Math.min(5000, Math.round(action.delayMs ?? 3000)))
+        await sleep(delay)
         break
       }
     }
@@ -318,6 +367,7 @@ export async function trySolveCaptcha(page: Page, accountName: string, maxAttemp
   addLog('info', `[${accountName}] [captcha] Bắt đầu giải CAPTCHA tự động (tối đa ${maxAttempts} lần)...`)
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    if (isStopRequested()) return false
     if (!(await detectCaptcha(page))) {
       addLog('info', `[${accountName}] [captcha] CAPTCHA đã biến mất sau ${attempt - 1} lần`)
       return true
@@ -325,8 +375,8 @@ export async function trySolveCaptcha(page: Page, accountName: string, maxAttemp
 
     addLog('info', `[${accountName}] [captcha] Lần ${attempt}/${maxAttempts} — đang chụp + phân tích...`)
 
-    // Chụp screenshot
-    const screenshot = await page.screenshot({ type: 'png', encoding: 'base64' })
+    // Chụp screenshot (Playwright luôn trả Buffer → chuyển sang base64)
+    const screenshot = (await page.screenshot({ type: 'png' })).toString('base64')
 
     // Phân tích bằng AI (Groq → Gemini → Local)
     const analysis = await analyzeCaptchaWithAI(page, accountName, screenshot)

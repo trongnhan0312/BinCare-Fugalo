@@ -91,6 +91,12 @@ pause
 exit /b
 
 :checkchrome
+REM Tu dong kiem tra & cai dat moi truong Python .venv + Camoufox neu chua co
+if not exist ".venv\Scripts\python.exe" (
+    echo.
+    echo [INFO] Dang khoi tao moi truong Python + Camoufox cho lan chay dau tien...
+    call "%~dp0setup-camoufox-win.bat" --nopause >> "%LOG%" 2>&1
+)
 REM Inform early if Google Chrome is missing — the app prefers Chrome, falls back to Edge,
 REM and auto-downloads Chromium (toggle in Settings > Trình duyệt) when neither exists.
 if exist "%ProgramFiles%\Google\Chrome\Application\chrome.exe" goto start

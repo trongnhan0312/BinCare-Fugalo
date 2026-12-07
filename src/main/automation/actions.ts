@@ -3,7 +3,9 @@
 import type { APIRequestContext, BrowserContext, Page } from 'playwright-core'
 import { request as playwrightRequest } from 'playwright-core'
 import { randInt, sleep } from '../utils'
-import { isStopRequested, openContext, safeCloseContext, withSlot } from './browser'
+import { isStopRequested, openContext, resolveAccountProxy, safeCloseContext, withSlot } from './browser'
+import { getCamoufoxStatus, runCamoufoxSession } from './camoufoxAdapter'
+import { pickEngineForAccount } from './profileStore'
 import { cookiesToItems, syncAccountInfo } from './profile'
 import { addLog, getAccount, getProxy, getSettings, upsertAccount } from '../store'
 import { type Account, type AccountStatus, type ActionResult, type ActionType, type CheckpointType, type ProxyInfo, type ScanResult } from '../types'
@@ -211,26 +213,21 @@ export async function detectStateByUid(
   const titleMatchRaw = /<title[^>]*>([\s\S]*?)<\/title>/i.exec(html)
   const titleText = (titleMatchRaw ? titleMatchRaw[1].replace(/<[^>]+>/g, '') : '').trim().toLowerCase()
 
+  // Checkpoint từ title — PHẢI check TRƯỚC banned (checkpoint 956 có title "Your account has been locked" / "khóa tài khoản")
+  if (/confirm your identity|verify your identity|xác minh danh tính|xác nhận danh tính|account has been locked|khóa tài khoản/.test(titleText)) {
+    const type = detectCheckpointType(body) ?? detectCheckpointType(titleText)
+    return { status: 'checkpoint', checkpointType: type }
+  }
+
   // Title chứa từ khóa banned → acc đã bị vô hiệu hóa
-  if (/disabled|suspended|deactivated|vô hiệu hóa|tạm ngưng|đình chỉ|permanently|locked|banned|khóa/.test(titleText)) {
+  if (/disabled|suspended|deactivated|vô hiệu hóa|tạm ngưng|đình chỉ|permanently|banned/.test(titleText)) {
     return { status: 'banned' }
   }
 
   // Nội dung chứa pattern banned
   if (UID_BANNED_RE.test(body)) return { status: 'banned' }
 
-  // Kiểm tra body có chứa banned patterns chi tiết hơn (ngoài regex chính)
-  if (/disabled|suspended|deactivated|vô hiệu|tạm ngưng|bị khóa|permanently banned/.test(body) && !/^(log in|login|facebook|đăng nhập)/.test(titleText)) {
-    return { status: 'banned' }
-  }
-
   if (UID_CHECKPOINT_RE.test(body)) {
-    const type = detectCheckpointType(body) ?? detectCheckpointType(titleText)
-    return { status: 'checkpoint', checkpointType: type }
-  }
-
-  // Checkpoint từ title
-  if (/confirm your identity|verify your identity|xác minh danh tính|xác nhận danh tính|locked|khóa tài khoản/.test(titleText)) {
     const type = detectCheckpointType(body) ?? detectCheckpointType(titleText)
     return { status: 'checkpoint', checkpointType: type }
   }
@@ -281,14 +278,13 @@ export async function detectState(page: Page): Promise<AccountStatus> {
   ) return 'banned'
   if (url.includes('/checkpoint/') || url.includes('checkpoint.php')) return 'checkpoint'
 
-  // 3) Đọc title TRƯỚC — Facebook đôi khi chỉ đổi title, nội dung vẫn role="main"
+  // 3) Đọc title TRƯỚC — ưu tiên kiểm tra checkpoint title trước banned để không phân loại nhầm 956 thành banned
   const pageTitle = (await page.title().catch(() => '') ?? '').toLowerCase()
-  if (/disabled|suspended|deactivated|vô hiệu hóa|tạm ngưng|permanently|locked|banned|khóa/.test(pageTitle)) {
-    return 'banned'
-  }
-  // Checkpoint từ title
-  if (/confirm your identity|verify your identity|xác minh danh tính|xác nhận danh tính|locked|khóa tài khoản/.test(pageTitle)) {
+  if (/confirm your identity|verify your identity|xác minh danh tính|xác nhận danh tính|account has been locked|khóa tài khoản/.test(pageTitle)) {
     return 'checkpoint'
+  }
+  if (/disabled|suspended|deactivated|vô hiệu hóa|tạm ngưng|permanently|banned/.test(pageTitle)) {
+    return 'banned'
   }
 
   // 4) Đọc nội dung trang
@@ -326,7 +322,7 @@ const uidCheckWaiters: Array<() => void> = []
 const UID_CHECK_MAX_CONCURRENT = 40
 
 async function withUidSlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (uidCheckActive >= UID_CHECK_MAX_CONCURRENT) {
+  while (uidCheckActive >= UID_CHECK_MAX_CONCURRENT) {
     await new Promise<void>((resolve) => uidCheckWaiters.push(resolve))
   }
   uidCheckActive += 1
@@ -349,12 +345,13 @@ async function checkByUid(
   return withUidSlot(async () => {
     let reqCtx: APIRequestContext | null = null
     try {
+      const resolvedProxy = resolveAccountProxy(account, proxy)
       reqCtx = await playwrightRequest.newContext({
-        ...(proxy && proxy.host
+        ...(resolvedProxy
           ? {
               proxy: {
-                server: `${proxy.protocol}://${proxy.host}:${proxy.port}`,
-                ...(proxy.username ? { username: proxy.username, password: proxy.password } : {})
+                server: `${resolvedProxy.protocol}://${resolvedProxy.host}:${resolvedProxy.port}`,
+                ...(resolvedProxy.username ? { username: resolvedProxy.username, password: resolvedProxy.password } : {})
               }
             }
           : {}),
@@ -481,13 +478,14 @@ async function checkBySession(
       ) {
         return null
       }
+      const resolvedProxy = resolveAccountProxy(account, proxy)
       const cookieHeader = cookies.map((c) => `${c.name}=${c.value}`).join('; ')
       reqCtx = await playwrightRequest.newContext({
-        ...(proxy && proxy.host
+        ...(resolvedProxy
           ? {
               proxy: {
-                server: `${proxy.protocol}://${proxy.host}:${proxy.port}`,
-                ...(proxy.username ? { username: proxy.username, password: proxy.password } : {})
+                server: `${resolvedProxy.protocol}://${resolvedProxy.host}:${resolvedProxy.port}`,
+                ...(resolvedProxy.username ? { username: resolvedProxy.username, password: resolvedProxy.password } : {})
               }
             }
           : {}),
@@ -589,7 +587,7 @@ async function checkBySession(
       if (bodyType && !isRealProfile) {
         return { status: 'checkpoint', message: `Acc bị checkpoint — loại ${bodyType}${prefix}`, checkpointType: bodyType }
       }
-      if (res.status === 'live' || isRealProfile) {
+      if (isRealProfile) {
         return { status: 'live', message: `Acc hoạt động bình thường${prefix}`, checkpointType: null }
       }
       return null
@@ -645,12 +643,45 @@ async function readCheckpointTypeByBrowser(
 /** Check bằng trình duyệt THẬT — mở browser, chờ JS render, check profile + /settings.
  *  Dùng làm fallback khi check HTTP ambiguous (profile sống nhưng không chắc acc có bị banned không).
  *  Facebook render nội dung banned qua JS → HTTP thuần không thấy được. */
+function mapCamoufoxStatus(raw?: string): { status: AccountStatus; checkpointType?: CheckpointType } {
+  switch ((raw || '').toUpperCase()) {
+    case 'LIVE':
+      return { status: 'live' }
+    case 'CHECKPOINT_956':
+      return { status: 'checkpoint', checkpointType: '956' }
+    case 'CHECKPOINT_282':
+      return { status: 'checkpoint', checkpointType: '282' }
+    case 'LOGGED_OUT':
+    case 'DIE_COOKIE':
+      return { status: 'dead' }
+    case 'DISABLED':
+      return { status: 'banned' }
+    default:
+      return { status: 'unknown' }
+  }
+}
+
 async function checkByBrowser(
   account: Account,
   proxy?: ProxyInfo | null
 ): Promise<{ status: AccountStatus; message: string; checkpointType?: CheckpointType | null } | null> {
   addLog('info', `[${account.name}] [check-browser] ★ BẮT ĐẦU check bằng trình duyệt`, account.id, account.name)
   return withSlot(async () => {
+    const settings = getSettings()
+    if (pickEngineForAccount(settings.browserEngine ?? 'camoufox', account) === 'camoufox') {
+      const cfStatus = await getCamoufoxStatus()
+      if (!cfStatus.available) {
+        return { status: 'unknown', message: 'Camoufox chưa sẵn sàng — đã chặn fallback sang Chromium' }
+      }
+      const res = await runCamoufoxSession(account, proxy, { mode: 'session', scrollCount: 0, timeoutMs: 90_000 })
+      const mapped = mapCamoufoxStatus(res.status)
+      if (res.cookies?.length) {
+        const cur = getAccount(account.id)
+        if (cur) upsertAccount({ ...cur, cookies: res.cookies, status: mapped.status, lastCheck: Date.now() })
+      }
+      return { status: mapped.status, message: res.message, checkpointType: mapped.checkpointType ?? null }
+    }
+
     let ctx: BrowserContext | null = null
     try {
       ctx = await openContext(account, proxy)
@@ -716,8 +747,8 @@ async function checkByBrowser(
           const loginBtnSelectors = [
             '#login_password_step_element', '#loginbutton', 'button[name="login"]',
             'input[type="submit"]', 'button[type="submit"]',
-            'div[role="button"][aria-label="Log in"]', 'div[role="button"][aria-label="Dang nhap"]',
-            'button:has-text("Log in")', 'button:has-text("Dang nhap")'
+            'div[role="button"][aria-label="Log in"]', 'div[role="button"][aria-label="Đăng nhập"]',
+            'button:has-text("Log in")', 'button:has-text("Đăng nhập")'
           ]
           for (const sel of loginBtnSelectors) {
             const el = page.locator(sel).first()
@@ -740,12 +771,12 @@ async function checkByBrowser(
           }
           // Kiem tra login co thanh cong khong
           const afterLoginBody = (await page.locator('body').innerText().catch(() => '')).slice(0, 2000).toLowerCase()
-          if (afterLoginBody.includes('sai mat khau') || afterLoginBody.includes('wrong password') || afterLoginBody.includes('incorrect password')) {
-            addLog('warn', `[${account.name}] [check-browser] Sai mat khau`, account.id, account.name)
-            return { status: 'dead', message: `Sai mat khau / cookie het han${prefix}`, checkpointType: null }
+          if (afterLoginBody.includes('sai mật khẩu') || afterLoginBody.includes('wrong password') || afterLoginBody.includes('incorrect password')) {
+            addLog('warn', `[${account.name}] [check-browser] Sai mật khẩu`, account.id, account.name)
+            return { status: 'dead', message: `Sai mật khẩu / cookie hết hạn${prefix}`, checkpointType: null }
           }
-          // Bi chan o 2FA/CAPTCHA — khong the login duoc
-          if (currentUrl.includes('/two_step') || currentUrl.includes('/checkpoint') || afterLoginBody.includes('kiem tra bao mat') || afterLoginBody.includes('two-step') || afterLoginBody.includes('captcha')) {
+          // Bị chặn ở 2FA/CAPTCHA — không thể login được
+          if (currentUrl.includes('/two_step') || currentUrl.includes('/checkpoint') || afterLoginBody.includes('kiểm tra bảo mật') || afterLoginBody.includes('two-step') || afterLoginBody.includes('captcha')) {
             addLog('warn', `[${account.name}] [check-browser] Bi chan o 2FA/CAPTCHA — khong the login duoc`, account.id, account.name)
             // Thu xem co the doc trang disabled tu 2FA page khong
             const fullUrl = page.url().toLowerCase()
@@ -922,8 +953,8 @@ async function navigateAndWaitForState(page: Page, url: string, timeoutMs: numbe
       state = await detectState(page)
       if (state !== 'unknown') return state
       // Navigation lỗi → trang vẫn kẹt about:blank (goto thất bại không đổi URL) —
-      // dừng sớm để thử lại goto thay vì quay vòng hết thời gian chờ
-      if (page.url() === 'about:blank') return 'unknown'
+      // dừng sớm vòng lặp poll để thử lại goto ở attempt tiếp theo
+      if (page.url() === 'about:blank') break
       await sleep(randInt(2000, 3500))
     }
     if (state !== 'unknown') return state
@@ -936,6 +967,29 @@ async function navigateAndWaitForState(page: Page, url: string, timeoutMs: numbe
  *  làm mới theo phiên) về lưu lại. Trả ok=false khi cookie chết — người gọi có thể chuyển sang đăng nhập lại. */
 export async function scanAccountInfo(account: Account, proxy?: ProxyInfo | null): Promise<ScanResult> {
   return withSlot(async () => {
+    const settings = getSettings()
+    if (pickEngineForAccount(settings.browserEngine ?? 'camoufox', account) === 'camoufox') {
+      const cfStatus = await getCamoufoxStatus()
+      if (!cfStatus.available) {
+        return { ok: false, status: 'unknown', message: 'Camoufox chưa sẵn sàng — đã chặn fallback sang Chromium' }
+      }
+      const res = await runCamoufoxSession(account, proxy, { mode: 'session', scrollCount: 0, timeoutMs: 90_000 })
+      const mapped = mapCamoufoxStatus(res.status)
+      if (res.ok && mapped.status === 'live') {
+        const cur = getAccount(account.id)
+        if (cur) {
+          upsertAccount({
+            ...cur,
+            ...(res.cookies?.length ? { cookies: res.cookies } : {}),
+            status: 'live',
+            lastCheck: Date.now()
+          })
+        }
+        return { ok: true, status: 'live', message: res.message }
+      }
+      return { ok: false, status: mapped.status, message: res.message }
+    }
+
     let ctx: BrowserContext | null = null
     try {
       ctx = await openContext(account, proxy)
@@ -1123,7 +1177,7 @@ async function likeRandomPost(page: Page): Promise<boolean> {
 
   // Map reaction label → aria-label trên Facebook
   const reactionMap: Record<string, string[]> = {
-    Love: ['Love', 'Thương thương'],
+    Love: ['Love', 'Yêu thích'],
     Haha: ['Haha'],
     Wow: ['Wow'],
     Sad: ['Sad', 'Buồn'],
@@ -1241,11 +1295,44 @@ export function applyActionResult(accountId: string, result: ActionResult, now =
 
 export async function runAction(opts: RunActionOptions): Promise<ActionResult> {
   return withSlot(async () => {
+    const settings = getSettings()
+    // Luôn chạy qua CamoufoxEngine khi engine = camoufox (chặn fallback sang Chromium)
+    if (pickEngineForAccount(settings.browserEngine ?? 'camoufox', opts.account) === 'camoufox') {
+      const camouStatus = await getCamoufoxStatus()
+      if (!camouStatus.available) {
+        const errMsg = `Chế độ luôn dùng Camoufox nhưng chưa sẵn sàng (Python=${camouStatus.pythonVersion ?? 'none'}) — đã chặn fallback sang Chromium`
+        return { ok: false, detail: errMsg, error: errMsg }
+      }
+      const count = randInt(Math.max(1, opts.minCount), Math.max(opts.minCount, opts.maxCount))
+      const mappedActions: Array<Record<string, unknown>> = []
+      if (opts.action === 'viewFeed') {
+        mappedActions.push({ type: 'view_feed', scrolls: count })
+      } else if (opts.action === 'like') {
+        for (let i = 0; i < count; i++) mappedActions.push({ type: 'like_post', reaction: 'Like' })
+      } else if (opts.action === 'comment') {
+        const sample = opts.text || '{Bài viết hay quá|Cảm ơn bạn đã chia sẻ|Rất hữu ích ạ}'
+        for (let i = 0; i < count; i++) mappedActions.push({ type: 'comment_post', text: sample })
+      } else {
+        mappedActions.push({ type: 'view_feed', scrolls: Math.max(2, count) })
+      }
+      const res = await runCamoufoxSession(opts.account, opts.proxy, {
+        mode: 'actions',
+        url: opts.target || 'https://www.facebook.com/',
+        scrollCount: count,
+        actions: mappedActions,
+        timeoutMs: 180_000
+      })
+      if (res.ok && res.cookies?.length) {
+        const cur = getAccount(opts.account.id)
+        if (cur) upsertAccount({ ...cur, cookies: res.cookies, lastActive: Date.now() })
+      }
+      return { ok: res.ok, detail: res.message, error: res.ok ? undefined : res.message }
+    }
+
     let ctx: BrowserContext | null = null
     try {
       ctx = await openContext(opts.account, opts.proxy)
-      const page = await ctx.newPage()
-      const settings = getSettings()
+      const page = ctx.pages()[0] ?? (await ctx.newPage())
       const count = randInt(Math.max(1, opts.minCount), Math.max(opts.minCount, opts.maxCount))
       const actionLabel: Record<ActionType, string> = {
         viewFeed: 'xem bảng tin',
@@ -1610,13 +1697,18 @@ async function dismissFriendWarning(page: Page): Promise<void> {
   }
 }
 
-// Flag toàn cục: true = Facebook đang chặn kết bạn, bỏ qua tất cả hành động kết bạn
-let _friendRequestBlocked = false
-export function isFriendRequestBlocked(): boolean { return _friendRequestBlocked }
-export function resetFriendRequestBlocked(): void { _friendRequestBlocked = false }
+// Theo dõi acc nào đang bị Facebook chặn gửi lời mời kết bạn (theo từng accountId, tránh ảnh hưởng acc khác)
+const _friendRequestBlockedAccounts = new Set<string>()
+export function isFriendRequestBlocked(accountId?: string): boolean {
+  return accountId ? _friendRequestBlockedAccounts.has(accountId) : _friendRequestBlockedAccounts.size > 0
+}
+export function resetFriendRequestBlocked(accountId?: string): void {
+  if (accountId) _friendRequestBlockedAccounts.delete(accountId)
+  else _friendRequestBlockedAccounts.clear()
+}
 
-async function actionAddFriend(page: Page): Promise<{ ok: boolean; detail: string }> {
-  if (_friendRequestBlocked) return { ok: false, detail: 'Bỏ qua kết bạn (Facebook đang chặn)' }
+async function actionAddFriend(page: Page, account: Account): Promise<{ ok: boolean; detail: string }> {
+  if (_friendRequestBlockedAccounts.has(account.id)) return { ok: false, detail: 'Bỏ qua kết bạn (Facebook đang chặn)' }
   await gotoBase(page, 'https://www.facebook.com/friends/suggestions')
   const state = await detectState(page)
   if (state !== 'live') return { ok: false, detail: STATUS_MESSAGES[state] }
@@ -1631,15 +1723,15 @@ async function actionAddFriend(page: Page): Promise<{ ok: boolean; detail: strin
       // Kiểm tra cảnh báo SAU khi gửi kết bạn
       const warning = await checkFriendRequestWarning(page)
       if (warning) {
-        _friendRequestBlocked = true
-        addLog('warn', `[addFriend] ⚠️ Facebook chặn kết bạn: ${warning}`)
+        _friendRequestBlockedAccounts.add(account.id)
+        addLog('warn', `[addFriend] ⚠️ Facebook chặn kết bạn: ${warning}`, account.id, account.name)
         await dismissFriendWarning(page)
         break
       }
     }
     await sleep(randInt(3000, 8000))
   }
-  return { ok: true, detail: `Kết bạn ${added}/${target}${_friendRequestBlocked ? ' (BLOCKED)' : ''}` }
+  return { ok: true, detail: `Kết bạn ${added}/${target}${_friendRequestBlockedAccounts.has(account.id) ? ' (BLOCKED)' : ''}` }
 }
 
 async function actionAcceptFriend(page: Page): Promise<{ ok: boolean; detail: string }> {
@@ -1681,8 +1773,8 @@ async function actionAcceptFriend(page: Page): Promise<{ ok: boolean; detail: st
 }
 
 /** Tìm và kết bạn theo danh sách từ khóa (VD: "Hà Nội", "25 tuổi", "đại học") */
-async function actionSearchFriend(page: Page): Promise<{ ok: boolean; detail: string }> {
-  if (_friendRequestBlocked) return { ok: false, detail: 'Bỏ qua tìm bạn (Facebook đang chặn kết bạn)' }
+async function actionSearchFriend(page: Page, account: Account): Promise<{ ok: boolean; detail: string }> {
+  if (_friendRequestBlockedAccounts.has(account.id)) return { ok: false, detail: 'Bỏ qua tìm bạn (Facebook đang chặn kết bạn)' }
   const settings = getSettings()
   const keywords: string[] = settings.friendKeywords?.filter((s: string) => s.trim().length > 0) ?? []
   if (keywords.length === 0) {
@@ -1723,14 +1815,14 @@ async function actionSearchFriend(page: Page): Promise<{ ok: boolean; detail: st
     // Kiểm tra cảnh báo SAU khi gửi kết bạn
     const warning = await checkFriendRequestWarning(page)
     if (warning) {
-      _friendRequestBlocked = true
-      addLog('warn', `[searchFriend] ⚠️ Facebook chặn kết bạn: ${warning}`)
+      _friendRequestBlockedAccounts.add(account.id)
+      addLog('warn', `[searchFriend] ⚠️ Facebook chặn kết bạn: ${warning}`, account.id, account.name)
       await dismissFriendWarning(page)
       break
     }
     added++
   }
-  return { ok: true, detail: `Tìm bạn "${keyword}": kết bạn ${added}/${target}${_friendRequestBlocked ? ' (BLOCKED)' : ''}` }
+  return { ok: true, detail: `Tìm bạn "${keyword}": kết bạn ${added}/${target}${_friendRequestBlockedAccounts.has(account.id) ? ' (BLOCKED)' : ''}` }
 }
 
 /** Tham gia nhóm Facebook ngẫu nhiên */
@@ -2333,12 +2425,12 @@ const ACTION_HANDLERS: Record<string, (page: Page, account: Account) => Promise<
   like: (page) => actionLike(page),
   comment: (page) => actionComment(page),
   visitProfile: (page, acc) => actionVisitProfile(page, acc),
-  addFriend: (page) => actionAddFriend(page),
+  addFriend: (page, acc) => actionAddFriend(page, acc),
   acceptFriend: (page) => actionAcceptFriend(page),
   viewNotifications: (page) => actionViewNotifications(page),
   browseMarketplace: (page) => actionBrowseMarketplace(page),
   viewStories: (page) => actionViewStories(page),
-  searchFriend: (page) => actionSearchFriend(page),
+  searchFriend: (page, acc) => actionSearchFriend(page, acc),
   joinGroup: (page) => actionJoinGroup(page),
   likePage: (page) => actionLikePage(page),
   postStatus: (page) => actionPostStatus(page),
@@ -2378,9 +2470,9 @@ async function naturalPageBehavior(page: Page, account: Account): Promise<void> 
         await sleep(randInt(400, 1200))
       }
     }
-    // 3) Thỉnh thoảng bấm vào vùng trống (mô phỏng click nhầm / interacting)
+    // 3) Thỉnh thoảng bấm vào vùng trống lề bên (tránh thanh điều hướng trên cùng y=50)
     if (Math.random() < 0.2) {
-      await page.mouse.click(randInt(100, 1100), randInt(50, 50)).catch(() => undefined)
+      await page.mouse.click(randInt(10, 40), randInt(160, 520)).catch(() => undefined)
       await sleep(randInt(300, 800))
     }
     // 4) Ctrl+Home hoặc Home để cuộn lên đầu (thỉnh thoảng — như reset view)
@@ -2413,24 +2505,31 @@ export async function runLongSession(opts: LongSessionOptions): Promise<LongSess
       addLog('info', `[${opts.account.name}] Long session: chờ ${Math.round(staggerDelay / 1000)}s (stagger delay)...`)
       await sleep(staggerDelay)
     }
-    // Reset cờ chặn kết bạn khi bắt đầu session mới
-    resetFriendRequestBlocked()
+    // Reset cờ chặn kết bạn riêng cho acc này khi bắt đầu session mới
+    resetFriendRequestBlocked(opts.account.id)
     const stats = { actions: 0, likes: 0, comments: 0, scrolls: 0, profileVisits: 0, friendsAdded: 0, friendsAccepted: 0, errors: 0, durationMs: 0 }
     const sessionStart = Date.now()
+    let currentAccount: Account = opts.account
 
     // ★ CHẾ ĐỘ 1: Hàng đợi shuffled (ưu tiên) — mỗi acc có thứ tự riêng
-    const useQueue = opts.actionQueue && opts.actionQueue.length > 0
-    // biome-ignore lint/style/useConst: we mutate queueIndex
-    let queueIndex = 0
-    /** Lấy hành động tiếp theo từ queue (reshuffle khi hết) */
-    const pickNextFromQueue = (): string => {
-      if (!opts.actionQueue) return ''
-      if (queueIndex >= opts.actionQueue.length) {
-        // Queue hết → reshuffle để tiếp tục
-        queueIndex = 0
-        addLog('info', `[${opts.account.name}] 🔄 Queue hết — reshuffle để tiếp tục`)
+    const useQueue = Boolean(opts.actionQueue && opts.actionQueue.length > 0)
+    const queue = useQueue ? [...opts.actionQueue!] : []
+    const shuffleQueue = (): void => {
+      for (let i = queue.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1))
+        ;[queue[i], queue[j]] = [queue[j], queue[i]]
       }
-      return opts.actionQueue[queueIndex++]
+    }
+    let queueIndex = 0
+    /** Lấy hành động tiếp theo từ queue (xáo trộn lại Fisher-Yates khi hết) */
+    const pickNextFromQueue = (): string => {
+      if (queue.length === 0) return ''
+      if (queueIndex >= queue.length) {
+        shuffleQueue()
+        queueIndex = 0
+        addLog('info', `[${opts.account.name}] 🔄 Queue hết — đã reshuffle để tiếp tục`)
+      }
+      return queue[queueIndex++]
     }
 
     // ★ CHẾ ĐỘ 2: Weighted random (fallback)
@@ -2448,19 +2547,20 @@ export async function runLongSession(opts: LongSessionOptions): Promise<LongSess
     let ctx: BrowserContext | null = null
     try {
       addLog('info', `[${opts.account.name}] Long session: đang mở context...`)
-      ctx = await openContext(opts.account, opts.proxy)
+      ctx = await openContext(currentAccount, opts.proxy)
       addLog('info', `[${opts.account.name}] Long session: context đã mở, đang tạo page...`)
-      const page = await ctx.newPage()
+      let page = await ctx.newPage()
       page.setDefaultTimeout(20000)
 
       const modeDesc = useQueue
-        ? `queue shuffled (${opts.actionQueue!.length} thao tác/đợt)`
+        ? `queue shuffled (${queue.length} thao tác/đợt)`
         : `weighted (${weights.map(a => `${a.name}(${a.weight}%)`).join(', ')})`
       addLog('info', `[${opts.account.name}] 🟢 Long session bắt đầu — delay ×${opts.delayMultiplier ?? 1.0} — chế độ: ${modeDesc}`)
 
       // Đếm số lần liên tiếp action trả về status không phải 'live' (dead/checkpoint/banned)
       let consecutiveDead = 0
       const MAX_CONSECUTIVE_DEAD = 5
+      let nextLongBreakAt = randInt(15, 25)
 
       // Chạy VÔ HẠN cho đến khi user bấm Dừng
       while (true) {
@@ -2478,7 +2578,7 @@ export async function runLongSession(opts: LongSessionOptions): Promise<LongSess
         try {
           const handler = ACTION_HANDLERS[actionName]
           if (handler) {
-            const result = await handler(page, opts.account)
+            const result = await handler(page, currentAccount)
             if (result.ok) {
               addLog('info', `[${opts.account.name}] ✅ ${result.detail}`)
               if (actionName === 'feedScroll' || actionName === 'like') stats.scrolls++
@@ -2502,31 +2602,29 @@ export async function runLongSession(opts: LongSessionOptions): Promise<LongSess
           }
           stats.actions++
 
-          // ===== AUTO-LOGIN: cookie die liên tiếp → thử login lại =====
+          // ===== AUTO-LOGIN: cookie die liên tiếp → thử login lại (không deadlock withSlot) =====
           if (consecutiveDead >= MAX_CONSECUTIVE_DEAD) {
             addLog('info', `[${opts.account.name}] 🔄 Cookie died ${consecutiveDead} lần liên tiếp — thử login lại...`)
             try {
-              const { loginAccount } = await import('./login')
-              // Đóng context cũ trước khi login mới
-              await ctx?.close().catch(() => undefined)
+              const { loginWithPasswordUnlocked } = await import('./login')
+              await safeCloseContext(ctx)
               ctx = null
-              const loginResult = await loginAccount(opts.account, opts.proxy)
+              const loginResult = await loginWithPasswordUnlocked(currentAccount, opts.proxy, { closeAfterLogin: true })
               if (loginResult.ok) {
                 addLog('success', `[${opts.account.name}] ✅ Login lại thành công — tiếp tục session`)
-                // Cập nhật cookie mới vào store
+                const freshCookies = loginResult.cookies?.length ? loginResult.cookies : currentAccount.cookies
+                currentAccount = { ...currentAccount, cookies: freshCookies }
                 const cur = getAccount(opts.account.id)
                 if (cur && loginResult.cookies?.length) {
                   upsertAccount({ ...cur, cookies: loginResult.cookies, status: 'live', lastCheck: Date.now(), error: undefined })
                 }
-                // Mở context mới với cookie mới
-                ctx = await openContext(opts.account, opts.proxy)
-                const newPage = await ctx.newPage()
-                ;(page as any).__proto__ = newPage
+                // Mở context mới với cookie MỚI
+                ctx = await openContext(currentAccount, opts.proxy)
+                page = await ctx.newPage()
                 page.setDefaultTimeout(20000)
                 consecutiveDead = 0
               } else {
                 addLog('error', `[${opts.account.name}] ❌ Login lại thất bại: ${loginResult.message} — dừng session`)
-                // Cập nhật trạng thái acc
                 const cur = getAccount(opts.account.id)
                 if (cur) {
                   upsertAccount({ ...cur, status: loginResult.status ?? 'dead', error: loginResult.message, lastCheck: Date.now() })
@@ -2546,12 +2644,13 @@ export async function runLongSession(opts: LongSessionOptions): Promise<LongSess
           }
           stats.errors++
           const msg = err instanceof Error ? err.message : String(err)
-          addLog('error', `[${opts.account.name}] ❌ Lỗi ${action.name}: ${msg.slice(0, 120)}`)
+          addLog('error', `[${opts.account.name}] ❌ Lỗi ${actionName}: ${msg.slice(0, 120)}`)
           if (page.isClosed()) {
             addLog('warn', `[${opts.account.name}] Page đã đóng — thử mở lại...`)
             try {
-              const newPage = await ctx!.newPage()
-              ;(page as any).__proto__ = newPage
+              if (!ctx) ctx = await openContext(currentAccount, opts.proxy)
+              page = await ctx.newPage()
+              page.setDefaultTimeout(20000)
             } catch {
               addLog('error', `[${opts.account.name}] Không thể mở lại page — dừng session`)
               break
@@ -2560,19 +2659,18 @@ export async function runLongSession(opts: LongSessionOptions): Promise<LongSess
         }
 
         // Hành vi tự nhiên trước khi nghỉ — di chuyển chuột, cuộn nhẹ
-        await naturalPageBehavior(page, opts.account)
+        await naturalPageBehavior(page, currentAccount)
 
         // Nghỉ giữa các hành động — dùng interruptibleSleep để có thể dừng ngay
         const hour = new Date().getHours()
         const delayMult = opts.delayMultiplier ?? 1.0
-        // Dùng script-level delay nếu được cấu hình, nếu không dùng mặc định ngày/đêm
         const hasScriptDelay = (opts.scriptDelayMin != null && opts.scriptDelayMax != null)
         const breakTime = Math.round(
           (hasScriptDelay
             ? randInt(opts.scriptDelayMin!, opts.scriptDelayMax!)
             : (hour >= 23 || hour < 6
-              ? randInt(30000, 120000) // Đêm: nghỉ lâu hơn
-              : randInt(15000, 90000)  // Ngày: nghỉ ngắn hơn
+              ? randInt(30000, 120000)
+              : randInt(15000, 90000)
             )
           ) * delayMult
         )
@@ -2585,7 +2683,8 @@ export async function runLongSession(opts: LongSessionOptions): Promise<LongSess
         }
 
         // Nghỉ giải lao định kỳ: mỗi ~15-25 hành động, nghỉ 3-8 phút
-        if (stats.actions > 0 && stats.actions % randInt(15, 25) === 0) {
+        if (stats.actions >= nextLongBreakAt) {
+          nextLongBreakAt = stats.actions + randInt(15, 25)
           const longBreak = Math.round(randInt(3 * 60000, 8 * 60000) * delayMult)
           addLog('info', `[${opts.account.name}] ☕ Nghỉ giải lao ${Math.round(longBreak / 60000)} phút (sau ${stats.actions} hành động, ×${delayMult})`)
           try {

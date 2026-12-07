@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Download, Globe, KeyRound, LayoutGrid, Save, ShieldCheck, Zap, MessageSquare, MonitorSmartphone } from 'lucide-react'
 import { useApp } from '../store'
-import type { BrowserInstallProgressEvent, BrowserStatus, Settings, TwoFaMode } from '../../../main/types'
+import type { BrowserEngine, BrowserInstallProgressEvent, BrowserStatus, CamoufoxStatus, Settings, TwoFaMode } from '../../../main/types'
 import { PageHeader } from '../components/PageHeader'
 
 export function SettingsPage(): JSX.Element {
@@ -9,18 +9,22 @@ export function SettingsPage(): JSX.Element {
   const notify = useApp((s) => s.notify)
 
   const [form, setForm] = useState<Settings>(settings)
+  const [dirty, setDirty] = useState(false)
 
+  // Chỉ đồng bộ settings từ main khi người dùng chưa chỉnh sửa form (tránh store-updated xóa mất dữ liệu đang gõ)
   useEffect(() => {
-    setForm(settings)
-  }, [settings])
+    if (!dirty) setForm(settings)
+  }, [settings, dirty])
 
-  // Trạng thái trình duyệt (Chrome/Edge/Chromium kèm sẵn) + tiến trình tải Chromium
+  // Trạng thái trình duyệt (Chrome/Edge/Chromium kèm sẵn) + Camoufox (Python 3.11+)
   const [browserStatus, setBrowserStatus] = useState<BrowserStatus | null>(null)
+  const [camoufoxStatus, setCamoufoxStatus] = useState<CamoufoxStatus | null>(null)
   const [installing, setInstalling] = useState(false)
   const [installPhase, setInstallPhase] = useState('')
 
   useEffect(() => {
     void window.api.browser.status().then(setBrowserStatus)
+    void window.api.browser.camoufoxStatus?.().then(setCamoufoxStatus).catch(() => undefined)
     const off = window.api.on<BrowserInstallProgressEvent>('browser-install-progress', (e) => {
       setInstallPhase(e.message)
       if (e.phase === 'done' || e.phase === 'error') {
@@ -47,6 +51,7 @@ export function SettingsPage(): JSX.Element {
   }
 
   const set = <K extends keyof Settings>(key: K, value: Settings[K]): void => {
+    setDirty(true)
     setForm((prev) => ({ ...prev, [key]: value }))
   }
 
@@ -55,6 +60,9 @@ export function SettingsPage(): JSX.Element {
       await window.api.settings.update({
         concurrency: Math.max(1, Math.min(60, form.concurrency || 1)),
         headless: form.headless,
+        requireProxy: form.requireProxy,
+        browserEngine: form.browserEngine ?? 'chromium',
+        persistentProfiles: form.persistentProfiles ?? true,
         autoDownloadBrowser: form.autoDownloadBrowser,
         actionDelayMin: Math.max(1, form.actionDelayMin || 1),
         actionDelayMax: Math.max(form.actionDelayMin || 1, form.actionDelayMax || 1),
@@ -69,16 +77,19 @@ export function SettingsPage(): JSX.Element {
         twoFaCodePath: form.twoFaCodePath ?? '',
         manualCaptcha: form.manualCaptcha,
         manualCaptchaTimeoutMin: Math.max(1, Math.min(15, form.manualCaptchaTimeoutMin || 3)),
+        closeBrowserOnLoginFail: form.closeBrowserOnLoginFail ?? true,
         captchaApiKey: form.captchaApiKey ?? '',
         geminiApiKey: form.geminiApiKey ?? '',
         checkpointBrowserFallback: form.checkpointBrowserFallback,
         browserCols: Math.max(1, Math.min(10, form.browserCols || 3)),
-        browserRows: Math.max(1, Math.min(10, form.browserRows || 2)),
+        browserRows: Math.max(1, Math.min(10, form.browserRows || 1)),
         browserWinW: Math.max(300, Math.min(1920, form.browserWinW || 480)),
         browserWinH: Math.max(200, Math.min(1080, form.browserWinH || 320)),
-        browserGap: Math.max(2, Math.min(50, form.browserGap ?? 4)),
+        browserGap: Math.max(0, Math.min(50, form.browserGap ?? 2)),
+        browserFitScreen: form.browserFitScreen ?? true,
         browserAutoArrange: form.browserAutoArrange ?? true
       })
+      setDirty(false)
       notify('success', 'Đã lưu cài đặt')
     } catch (err) {
       notify('error', err instanceof Error ? err.message : 'Lưu cài đặt thất bại')
@@ -125,6 +136,14 @@ export function SettingsPage(): JSX.Element {
             có hiệu lực ngay ở lần mở trình duyệt kế tiếp — không cần khởi động lại app.
           </span>
           <label className="checkbox-row">
+            <input type="checkbox" checked={form.requireProxy} onChange={(e) => set('requireProxy', e.target.checked)} />
+            Bắt buộc dùng Proxy (fail-closed — chặn kết nối nếu thiếu proxy hoặc proxy lỗi)
+          </label>
+          <span className="hint">
+            Khi bật, mọi thao tác mở trình duyệt hoặc kiểm tra tài khoản sẽ từ chối chạy nếu tài khoản chưa được gán
+            proxy hợp lệ hoặc proxy đang ở trạng thái Lỗi — tránh kết nối trực tiếp bằng IP máy thật.
+          </span>
+          <label className="checkbox-row">
             <input
               type="checkbox"
               checked={form.checkpointBrowserFallback}
@@ -145,6 +164,54 @@ export function SettingsPage(): JSX.Element {
           <Globe size={14} /> Trình duyệt
         </div>
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div className="field">
+            <label>Engine trình duyệt (BrowserAdapter)</label>
+            <select
+              className="select"
+              value={form.browserEngine ?? 'chromium'}
+              onChange={(e) => set('browserEngine', e.target.value as BrowserEngine)}
+            >
+              <option value="chromium">Chromium (Playwright — Mặc định, ổn định nhất)</option>
+              <option value="camoufox">Camoufox (Firefox — Yêu cầu Python 3.11+ & camoufox[geoip])</option>
+              <option value="mixed">Hỗn hợp (75% Chromium / 25% Camoufox cố định theo UID)</option>
+            </select>
+            <span className="hint">
+              Khi chọn Camoufox hoặc Hỗn hợp mà máy chưa cài Python 3.11+ / camoufox, hệ thống sẽ tự fallback an toàn về Chromium.
+            </span>
+          </div>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={form.persistentProfiles ?? true}
+              onChange={(e) => set('persistentProfiles', e.target.checked)}
+            />
+            Cố định Profile & Fingerprint theo từng UID (profiles/&lt;uid&gt;/browser_data + fingerprint.json)
+          </label>
+          <span className="hint">
+            Mỗi tài khoản lưu riêng Cookie/Session/LocalStorage và 1 bộ thông số thiết bị cố định khớp với hệ điều hành máy chạy thật, không đổi thiết bị giữa các lần mở.
+          </span>
+          {camoufoxStatus && (
+            <div className="field">
+              <label>Trạng thái Camoufox Sidecar (Python 3.11+)</label>
+              <div className="muted" style={{ fontSize: 12.5, lineHeight: 1.8 }}>
+                {camoufoxStatus.available ? (
+                  <div style={{ color: 'var(--green)' }}>
+                    ✓ Camoufox sẵn sàng (Python {camoufoxStatus.pythonVersion} · {camoufoxStatus.pythonBin})
+                  </div>
+                ) : (
+                  <div>
+                    ○ Chưa sẵn sàng —{' '}
+                    {camoufoxStatus.pythonVersion
+                      ? `Python ${camoufoxStatus.pythonVersion} (${camoufoxStatus.pythonSupported ? 'chưa cài camoufox' : 'cần Python 3.11+'})`
+                      : 'chưa tìm thấy Python 3.11+'}
+                    <div className="mono" style={{ fontSize: 11.5, marginTop: 4, opacity: 0.85 }}>
+                      pip install -U &quot;camoufox[geoip]&quot; &amp;&amp; python3 -m camoufox fetch
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
           <label className="checkbox-row">
             <input
               type="checkbox"
@@ -278,6 +345,14 @@ export function SettingsPage(): JSX.Element {
             <input type="checkbox" checked={form.manualCaptcha} onChange={(e) => set('manualCaptcha', e.target.checked)} />
             Chờ giải CAPTCHA / xác minh thủ công khi Facebook yêu cầu
           </label>
+          <label className="checkbox-row">
+            <input
+              type="checkbox"
+              checked={form.closeBrowserOnLoginFail ?? true}
+              onChange={(e) => set('closeBrowserOnLoginFail', e.target.checked)}
+            />
+            Tự động tắt trình duyệt khi đăng nhập thất bại (Tắt để giữ mở cửa sổ xem lỗi / tự xử lý)
+          </label>
           <div className="field">
             <label>
               Thời gian chờ tối đa: <b className="highlight">{form.manualCaptchaTimeoutMin}</b> phút
@@ -298,6 +373,7 @@ export function SettingsPage(): JSX.Element {
           <div className="field">
             <label>API Key — Giải CAPTCHA tự động (MIỄN PHÍ)</label>
             <input
+              className="input"
               type="password"
               placeholder="gsk_... (Groq) hoặc AIza... (Gemini)"
               value={form.captchaApiKey ?? ''}
@@ -310,6 +386,7 @@ export function SettingsPage(): JSX.Element {
           <div className="field">
             <label>Google Gemini API Key (free tier — dự phòng)</label>
             <input
+              className="input"
               type="password"
               placeholder="AIza..."
               value={form.geminiApiKey ?? ''}
@@ -341,6 +418,18 @@ export function SettingsPage(): JSX.Element {
           </div>
           <div className="field">
             <label>
+              <input
+                type="checkbox"
+                checked={form.browserFitScreen ?? true}
+                onChange={(e) => set('browserFitScreen', e.target.checked)}
+                style={{ marginRight: 8 }}
+              />
+              Tự chia đều khít toàn màn hình (mặc định 3 cửa sổ / 1 hàng)
+            </label>
+            <span className="hint">Bật: mỗi cửa sổ tự chia đều chiều rộng và cao hết màn hình, xếp lần lượt từ trái sang phải (1 → 2 → 3). Tắt: dùng kích thước thủ công bên dưới.</span>
+          </div>
+          <div className="field">
+            <label>
               Số cửa sổ trên 1 hàng: <b className="highlight">{form.browserCols}</b>
             </label>
             <input type="range" min={1} max={10} value={form.browserCols} onChange={(e) => set('browserCols', Number(e.target.value))} />
@@ -350,18 +439,19 @@ export function SettingsPage(): JSX.Element {
               Số hàng: <b className="highlight">{form.browserRows}</b>
             </label>
             <input type="range" min={1} max={10} value={form.browserRows} onChange={(e) => set('browserRows', Number(e.target.value))} />
-            <span className="hint">Số hàng tối đa hiển thị trên màn hình. Cửa sổ thừa sẽ chồng lên lớp dưới (không đè mép).</span>
+            <span className="hint">Đặt 1 để hiển thị 3 trình duyệt cao hết màn hình trên cùng 1 hàng (giống ảnh mẫu).</span>
           </div>
           <div className="field">
             <label>
-              Khoảng cách giữa các cửa sổ: <b className="highlight">{form.browserGap ?? 4}px</b>
+              Khoảng cách giữa các cửa sổ: <b className="highlight">{form.browserGap ?? 2}px</b>
             </label>
-            <input type="range" min={2} max={50} value={form.browserGap ?? 4} onChange={(e) => set('browserGap', Number(e.target.value))} />
-            <span className="hint">Khoảng cách (px) giữa các cửa sổ — ngăn đè lên nhau. Nên đặt 4-10px.</span>
+            <input type="range" min={0} max={50} value={form.browserGap ?? 2} onChange={(e) => set('browserGap', Number(e.target.value))} />
+            <span className="hint">Khoảng cách (px) giữa các cửa sổ (0–4px để xếp sát nhau như ảnh mẫu).</span>
           </div>
+          {!(form.browserFitScreen ?? true) && (
           <div className="field">
             <label>
-              Kích thước nội dung mỗi cửa sổ: <b className="highlight">{form.browserWinW || 480} × {form.browserWinH || 320}</b> px
+              Kích thước thủ công mỗi cửa sổ: <b className="highlight">{form.browserWinW || 480} × {form.browserWinH || 320}</b> px
             </label>
             <div style={{ display: 'flex', gap: 10 }}>
               <div style={{ flex: 1 }}>
@@ -373,8 +463,9 @@ export function SettingsPage(): JSX.Element {
                 <input type="range" min={200} max={800} step={10} value={form.browserWinH || 320} onChange={(e) => set('browserWinH', Number(e.target.value))} />
               </div>
             </div>
-            <span className="hint">Kích thước nội dung Facebook trong mỗi cửa sổ. Nếu quá lớn so với lưới, hệ thống sẽ tự co lại theo tỷ lệ để vừa màn hình.</span>
+            <span className="hint">Chỉ áp dụng khi tắt "Tự chia đều khít toàn màn hình".</span>
           </div>
+          )}
           <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap', marginTop: 8 }}>
             <button
               className="btn"
@@ -382,10 +473,11 @@ export function SettingsPage(): JSX.Element {
                 // Lưu settings trước, rồi xếp ngay
                 void window.api.settings.update({
                   browserCols: Math.max(1, Math.min(10, form.browserCols || 3)),
-                  browserRows: Math.max(1, Math.min(10, form.browserRows || 2)),
+                  browserRows: Math.max(1, Math.min(10, form.browserRows || 1)),
                   browserWinW: Math.max(300, Math.min(1920, form.browserWinW || 480)),
                   browserWinH: Math.max(200, Math.min(1080, form.browserWinH || 320)),
-                  browserGap: Math.max(2, Math.min(50, form.browserGap ?? 4)),
+                  browserGap: Math.max(0, Math.min(50, form.browserGap ?? 2)),
+                  browserFitScreen: form.browserFitScreen ?? true,
                   browserAutoArrange: form.browserAutoArrange ?? true
                 }).then(() => window.api.browser.arrange())
               }}
@@ -393,7 +485,7 @@ export function SettingsPage(): JSX.Element {
             >
               <LayoutGrid size={15} /> Sắp xếp ngay
             </button>
-            <span className="hint">Xếp lại ngay các cửa sổ đang mở (căn giữa + theo kích thước đang chọn).</span>
+            <span className="hint">Xếp lại ngay các cửa sổ đang mở theo lưới hiện tại.</span>
           </div>
         </div>
       </div>
@@ -413,10 +505,10 @@ export function SettingsPage(): JSX.Element {
         </div>
       </div>
 
-      <div className="form-row" style={{ marginTop: 16 }}>
-        <div style={{ flex: 1 }}>
+      <div className="card" style={{ marginTop: 16 }}>
+        <div className="field">
           <label style={{ fontWeight: 600 }}>🔍 Từ khóa tìm bạn (Long Session)</label>
-          <label>Mỗi dòng một từ khóa — dùng khi hành động "Tìm bạn theo từ khóa" chạy</label>
+          <span className="hint">Mỗi dòng một từ khóa — dùng khi hành động "Tìm bạn theo từ khóa" chạy</span>
           <textarea
             className="textarea"
             rows={3}
@@ -427,10 +519,10 @@ export function SettingsPage(): JSX.Element {
         </div>
       </div>
 
-      <div className="form-row" style={{ marginTop: 16 }}>
-        <div style={{ flex: 1 }}>
+      <div className="card" style={{ marginTop: 16 }}>
+        <div className="field">
           <label style={{ fontWeight: 600 }}>👍 Link trang Facebook cần like (Long Session)</label>
-          <label>Mỗi dòng một link trang — dùng khi hành động "Like trang Facebook" chạy (70% lấy từ danh sách này, 30% random)</label>
+          <span className="hint">Mỗi dòng một link trang — dùng khi hành động "Like trang Facebook" chạy (70% lấy từ danh sách này, 30% random)</span>
           <textarea
             className="textarea"
             rows={3}

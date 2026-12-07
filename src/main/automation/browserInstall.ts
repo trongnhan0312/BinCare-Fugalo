@@ -114,7 +114,7 @@ function regDefaultValue(key: string): string | null {
   try {
     const out = execFileSync('reg', ['query', key, '/ve'], { encoding: 'utf8', windowsHide: true, timeout: 1500 })
     for (const line of out.split(/\r?\n/)) {
-      const m = line.match(/REG_SZ\s+(.+)$/)
+      const m = line.match(/REG_(?:EXPAND_)?SZ\s+(.+)$/i)
       if (m) return m[1].trim()
     }
   } catch {
@@ -125,9 +125,9 @@ function regDefaultValue(key: string): string | null {
 
 /** Tách đường dẫn .exe từ chuỗi lệnh mở Chrome (dạng: "C:\...\chrome.exe" -- "%1"). */
 function extractExeFromCommand(value: string): string | null {
-  const quoted = value.match(/^"([^"]+\.exe)"/)
+  const quoted = value.match(/^"([^"]+\.exe)"/i)
   if (quoted) return quoted[1]
-  const bare = value.match(/^([^\s]+\.exe)/)
+  const bare = value.match(/^([^\s]+\.exe)/i)
   return bare ? bare[1] : null
 }
 
@@ -240,7 +240,16 @@ function chromiumRevisions(): { chromium: string; headless: string } {
 
 /** Thư mục cache của Playwright (có thể đổi bằng biến môi trường PLAYWRIGHT_BROWSERS_PATH). */
 function browsersPath(): string {
-  if (process.env['PLAYWRIGHT_BROWSERS_PATH']) return process.env['PLAYWRIGHT_BROWSERS_PATH']
+  const envPath = process.env['PLAYWRIGHT_BROWSERS_PATH']
+  if (envPath === '0') {
+    try {
+      return join(dirname(require.resolve('playwright-core/package.json')), '.local-browsers')
+    } catch {
+      // fallback xuống thư mục cache mặc định
+    }
+  } else if (envPath) {
+    return envPath
+  }
   if (IS_WIN) return join(process.env['LOCALAPPDATA'] || homedir(), 'ms-playwright')
   if (IS_MAC) return join(homedir(), 'Library/Caches/ms-playwright')
   // Linux: dùng XDG_CACHE_HOME hoặc ~/.cache
@@ -254,11 +263,9 @@ export function getBrowserStatus(): BrowserStatus {
   const chromiumDir = revs.chromium ? join(base, `chromium-${revs.chromium}`) : ''
   const headlessDir = revs.headless ? join(base, `chromium_headless_shell-${revs.headless}`) : ''
   // Playwright ghi file INSTALLATION_COMPLETE sau khi giải nén xong — dấu hiệu đáng tin cậy nhất
-  const bundledReady =
-    Boolean(chromiumDir) &&
-    existsSync(join(chromiumDir, 'INSTALLATION_COMPLETE')) &&
-    Boolean(headlessDir) &&
-    existsSync(join(headlessDir, 'INSTALLATION_COMPLETE'))
+  const chromiumOk = Boolean(chromiumDir) && existsSync(join(chromiumDir, 'INSTALLATION_COMPLETE'))
+  const headlessOk = !revs.headless || (Boolean(headlessDir) && existsSync(join(headlessDir, 'INSTALLATION_COMPLETE')))
+  const bundledReady = chromiumOk && headlessOk
   const chromePath = findChromeExecutable()
   return {
     chrome: Boolean(chromePath),
@@ -271,58 +278,66 @@ export function getBrowserStatus(): BrowserStatus {
 
 // Chỉ thử tải tự động 1 lần mỗi phiên app — nếu thất bại (mạng lỗi...) thì không kẹt app tải lại mãi
 let autoDownloadAttempted = false
+// Tránh chạy song song nhiều lần tải Chromium đè vào cùng 1 thư mục
+let activeInstallPromise: Promise<{ ok: boolean; message: string }> | null = null
 
 /**
  * Đảm bảo Chromium kèm sẵn đã được tải. Nếu `force` = false, chỉ tải khi chưa có.
  * Trả về { ok, message }; tiến trình được đẩy qua onBrowserInstallProgress + log.
  */
 export async function ensureBundledBrowser(force = false): Promise<{ ok: boolean; message: string }> {
+  if (activeInstallPromise) return activeInstallPromise
   const status = getBrowserStatus()
   if (!force && status.bundledReady) {
     return { ok: true, message: 'Chromium đã sẵn sàng' }
   }
 
-  const pwRegistry = getPlaywrightRegistry()
-  if (!pwRegistry) {
-    const msg = 'Phiên bản playwright-core hiện tại không hỗ trợ tự tải Chromium. Hãy cài Google Chrome hoặc Microsoft Edge.'
-    emit('error', msg)
-    addLog('error', msg)
-    return { ok: false, message: msg }
-  }
+  activeInstallPromise = (async () => {
+    const pwRegistry = getPlaywrightRegistry()
+    if (!pwRegistry) {
+      const msg = 'Phiên bản playwright-core hiện tại không hỗ trợ tự tải Chromium. Hãy cài Google Chrome hoặc Microsoft Edge.'
+      emit('error', msg)
+      addLog('error', msg)
+      return { ok: false, message: msg }
+    }
 
-  emit('downloading', 'Đang tải Chromium (~170 MB). Lần đầu có thể mất vài phút tùy đường truyền...')
-  addLog('info', 'Không có Chrome/Edge — đang tự tải Chromium kèm sẵn để dùng được mọi chức năng (chỉ mất thời gian 1 lần)...')
+    emit('downloading', 'Đang tải Chromium (~170 MB). Lần đầu có thể mất vài phút tùy đường truyền...')
+    addLog('info', 'Không có Chrome/Edge — đang tự tải Chromium kèm sẵn để dùng được mọi chức năng (chỉ mất thời gian 1 lần)...')
 
-  // Nhịp tim để giao diện luôn thấy trạng thái "đang tải" (registry của playwright không lộ % cụ thể)
-  const heartbeat = setInterval(() => {
-    emit('downloading', 'Đang tải Chromium... vui lòng đợi. Lần đầu tải khoảng 170 MB.')
-  }, 4000)
+    const heartbeat = setInterval(() => {
+      emit('downloading', 'Đang tải Chromium... vui lòng đợi. Lần đầu tải khoảng 170 MB.')
+    }, 4000)
 
-  try {
-    // Chính hàm mà @playwright/browser-chromium dùng — tải chromium + headless shell + ffmpeg vào cache Playwright
-    await pwRegistry.installBrowsersForNpmInstall(['chromium', 'chromium-headless-shell', 'ffmpeg'])
-  } catch (err) {
-    clearInterval(heartbeat)
-    const msg = err instanceof Error ? err.message : String(err)
-    emit('error', `Tải Chromium thất bại: ${msg}`)
-    addLog('error', `Tải Chromium thất bại: ${msg}`)
-    return { ok: false, message: msg }
-  }
-  clearInterval(heartbeat)
+    try {
+      await pwRegistry.installBrowsersForNpmInstall(['chromium', 'chromium-headless-shell', 'ffmpeg'])
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      emit('error', `Tải Chromium thất bại: ${msg}`)
+      addLog('error', `Tải Chromium thất bại: ${msg}`)
+      return { ok: false, message: msg }
+    } finally {
+      clearInterval(heartbeat)
+    }
 
-  const after = getBrowserStatus()
-  if (after.bundledReady) {
-    emit('done', 'Đã tải xong Chromium — sẵn sàng dùng mọi chức năng')
-    addLog('success', 'Đã tải xong Chromium kèm sẵn — mọi chức năng sẵn sàng dùng.')
-    return { ok: true, message: 'Đã tải xong Chromium' }
-  }
-  emit('error', 'Tải xong nhưng chưa xác nhận được Chromium. Thử lại hoặc cài Google Chrome.')
-  addLog('warn', 'Tải Chromium xong nhưng chưa xác nhận được. Vui lòng thử lại hoặc cài Google Chrome.')
-  return { ok: false, message: 'Tải xong nhưng chưa xác nhận được Chromium' }
+    const after = getBrowserStatus()
+    if (after.bundledReady) {
+      emit('done', 'Đã tải xong Chromium — sẵn sàng dùng mọi chức năng')
+      addLog('success', 'Đã tải xong Chromium kèm sẵn — mọi chức năng sẵn sàng dùng.')
+      return { ok: true, message: 'Đã tải xong Chromium' }
+    }
+    emit('error', 'Tải xong nhưng chưa xác nhận được Chromium. Thử lại hoặc cài Google Chrome.')
+    addLog('warn', 'Tải Chromium xong nhưng chưa xác nhận được. Vui lòng thử lại hoặc cài Google Chrome.')
+    return { ok: false, message: 'Tải xong nhưng chưa xác nhận được Chromium' }
+  })().finally(() => {
+    activeInstallPromise = null
+  })
+
+  return activeInstallPromise
 }
 
 /** Tự tải khi cần (gọi từ getBrowser khi không có Chrome/Edge) — chỉ thử 1 lần mỗi phiên. */
 export function tryAutoDownloadBundledBrowser(): Promise<{ ok: boolean; message: string }> {
+  if (activeInstallPromise) return activeInstallPromise
   if (autoDownloadAttempted) {
     return Promise.resolve({ ok: getBrowserStatus().bundledReady, message: '' })
   }

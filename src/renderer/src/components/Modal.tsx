@@ -1,4 +1,5 @@
 import { useEffect, type ReactNode } from 'react'
+import { createPortal } from 'react-dom'
 import { X } from 'lucide-react'
 
 interface ModalProps {
@@ -23,21 +24,27 @@ export function Modal({ open, onClose, title, subtitle, children, footer, wide }
 
   if (!open) return null
 
-  return (
+  return createPortal(
     <div className="modal-overlay" onClick={onClose}>
-      <div className={`modal ${wide ? 'wide' : ''}`} onClick={(e) => e.stopPropagation()}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
-          <div>
+      <div
+        className={`modal ${wide ? 'wide' : ''}`}
+        role="dialog"
+        aria-modal="true"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="modal-header">
+          <div style={{ minWidth: 0 }}>
             <h3>{title}</h3>
             {subtitle && <div className="modal-sub">{subtitle}</div>}
           </div>
-          <button className="btn btn-ghost btn-icon" onClick={onClose} aria-label="Đóng">
+          <button className="btn btn-ghost btn-icon" onClick={onClose} aria-label="Đóng" style={{ flexShrink: 0 }}>
             <X size={17} />
           </button>
         </div>
-        {children}
+        <div className="modal-body">{children}</div>
         {footer && <div className="modal-footer">{footer}</div>}
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }

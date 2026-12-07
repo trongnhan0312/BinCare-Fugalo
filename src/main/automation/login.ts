@@ -15,13 +15,32 @@ import {
   withSlot
 } from './browser'
 import { detectCheckpointType, detectState } from './actions'
+import { getCamoufoxStatus, runCamoufoxSession } from './camoufoxAdapter'
+import { extractCookieViaExtension, importCookieViaExtension } from './cookieExtension'
 import { cookiesToItems, syncAccountInfo, withTimeout } from './profile'
+import { pickEngineForAccount } from './profileStore'
 import { randInt, sleep } from '../utils'
-import { addLog, getSettings } from '../store'
+import { addLog, getAccount, getSettings, upsertAccount } from '../store'
 import type { Account, AccountStatus, CheckpointType, CookieItem, ProxyInfo } from '../types'
 
-// Cookie phiên đại diện cho một phiên Facebook còn sống (dùng để xác định acc đã "có cookie" chưa)
-const SESSION_COOKIE_NAMES = ['c_user', 'xs', 'fr', 'datr', 'sb']
+/** Tự động lưu cookie (+ token nếu có) mới nhất vào store ngay khi đăng nhập thành công. */
+function persistFreshLoginCookies(accountId: string, cookies: CookieItem[], token?: string): void {
+  if (!cookies.length) return
+  const cur = getAccount(accountId)
+  if (!cur) return
+  const cUser = cookies.find((c) => c.name.toLowerCase() === 'c_user')?.value
+  upsertAccount({
+    ...cur,
+    cookies,
+    ...(token ? { token } : {}),
+    uid: cur.uid || cUser || '',
+    status: 'live',
+    checkpointType: null,
+    lastCheck: Date.now(),
+    error: undefined
+  })
+}
+
 // Giới hạn tối đa cho toàn bộ phiên đăng nhập — đảm bảo nút "Đăng nhập" luôn có kết quả, không xoay mãi
 const LOGIN_TIMEOUT_MS = 240_000
 // Thời gian chờ tối đa khi đóng context (ctx.close() đôi khi treo trên Windows)
@@ -99,6 +118,9 @@ function base32Decode(input: string): Buffer {
 /** Tạo mã 2FA 6 chữ số (TOTP, chuẩn RFC 6238) từ key dạng base32. */
 export function generateTotp(secret: string, digits = 6, timeStepSeconds = 30): string {
   const key = base32Decode(secret)
+  if (key.length === 0) {
+    throw new Error('Key 2FA không hợp lệ (không phải chuỗi Base32)')
+  }
   const counter = Math.floor(Date.now() / 1000 / timeStepSeconds)
   const counterBuf = Buffer.alloc(8)
   counterBuf.writeBigUInt64BE(BigInt(counter))
@@ -425,16 +447,15 @@ async function fillLoginForm(
       break
     }
 
+    const selectAllKey = process.platform === 'darwin' ? 'Meta+a' : 'Control+a'
     if (emailCount) {
-      // Human-like: click vào ô trước, rồi type từng ký tự (không dùng fill() — fill() quá nhanh)
+      // Human-like: click vào ô trước, xóa nội dung cũ rồi gõ từng ký tự
       await emailInput.click({ timeout: 3000 }).catch(() => undefined)
       await sleep(randInt(200, 500))
-      // Xóa nội dung cũ nếu có
-      await page.keyboard.press('Control+a').catch(() => undefined)
+      await page.keyboard.press(selectAllKey).catch(() => undefined)
       await sleep(randInt(50, 150))
       await page.keyboard.press('Backspace').catch(() => undefined)
       await sleep(randInt(100, 300))
-      // Type từng ký tự với tốc độ ngẫu nhiên
       for (const ch of identifier) {
         await page.keyboard.type(ch).catch(() => undefined)
         await sleep(randInt(35, 140))
@@ -443,11 +464,14 @@ async function fillLoginForm(
       didSomething = true
     }
     if (passCount) {
-      // Ng.pause giữa các field — người thật thường dừng 0.3-1.5s
       if (emailCount) await sleep(randInt(400, 1200))
       await passInput.click({ timeout: 3000 }).catch(() => undefined)
       await sleep(randInt(150, 400))
-      // Type mật khẩu từng ký tự — nhanh hơn email vì gõ quen
+      // Xóa mật khẩu cũ trước khi gõ lại ở các bước retry để tránh gõ nối tiếp thành sai pass
+      await page.keyboard.press(selectAllKey).catch(() => undefined)
+      await sleep(randInt(50, 120))
+      await page.keyboard.press('Backspace').catch(() => undefined)
+      await sleep(randInt(80, 200))
       for (const ch of password) {
         await page.keyboard.type(ch).catch(() => undefined)
         await sleep(randInt(25, 110))
@@ -553,10 +577,10 @@ async function doLoginSteps(
   setCtx: (ctx: BrowserContext) => void,
   setPage: (page: Page) => void
 ): Promise<LoginResult> {
-  // Không mang cookie cũ khi đăng nhập để tránh nhiễu phiên
-  const ctx = await openContext(account, proxy, { skipCookies: true })
+  // Không mang cookie cũ khi đăng nhập bằng mật khẩu; nạp kèm extension Get Token Cookie để lấy cookie sau khi login xong
+  const ctx = await openContext(account, proxy, { skipCookies: true, useCookieExtension: true })
   setCtx(ctx)
-  const page = await ctx.newPage()
+  const page = ctx.pages()[0] ?? (await ctx.newPage())
   setPage(page)
   // Ghi nhận cửa sổ ngay khi mở để tự xếp theo bố cục lưới đã lưu (cols × rows); nếu đăng nhập thất bại,
   // đóng cửa sổ sẽ tự xóa khỏi danh sách đang giữ mở. Chỉ làm khi acc chưa có cửa sổ đang giữ mở —
@@ -687,7 +711,7 @@ async function doLoginSteps(
     if (await detectCaptcha(page)) {
       addLog('info', `[${account.name}] Phát hiện CAPTCHA — đang thử giải tự động bằng AI...`)
       const solved = await trySolveCaptcha(page, account.name, 5)
-      if (solved && await gotSession()) {
+      if (solved && (await gotSession()) && !page.url().toLowerCase().includes('/checkpoint')) {
         addLog('success', `[${account.name}] Đã giải CAPTCHA tự động — đăng nhập thành công!`)
         const cookies = cookiesToItems(await ctx.cookies())
         return { ok: true, status: 'live', cookies, message: 'Đăng nhập thành công (giải CAPTCHA tự động)' }
@@ -823,110 +847,160 @@ async function doLoginSteps(
   }
 }
 
+/** Phiên bản nội bộ không gọi withSlot — dùng khi caller (checkpoint / longSession) đã giữ slot sẵn để tránh deadlock. */
+export async function loginWithPasswordUnlocked(
+  account: Account,
+  proxy?: ProxyInfo | null,
+  opts?: { syncInfo?: boolean; closeAfterLogin?: boolean }
+): Promise<LoginResult> {
+  let ctx: BrowserContext | null = null
+  let page: Page | null = null
+  let keepOpen = false
+
+  const run = (async (): Promise<LoginResult> => {
+    // Ưu tiên đăng nhập bằng UID + mật khẩu; email chỉ dùng khi acc không có UID
+    const loginById = account.uid ? 'UID' : 'email'
+    const identifier = account.uid || account.email
+    if (!account.fbPassword) {
+      return { ok: false, message: 'Acc chưa có mật khẩu Facebook — bổ sung ở phần "Thông tin đăng nhập"' }
+    }
+    if (!identifier) {
+      return { ok: false, message: 'Acc thiếu UID/email để đăng nhập' }
+    }
+    if (isStopRequested()) {
+      return { ok: false, message: 'Đã ngừng đăng nhập theo yêu cầu' }
+    }
+    addLog('info', `[${account.name}] Bắt đầu đăng nhập bằng ${loginById} + mật khẩu...`)
+
+    try {
+      const result = await doLoginSteps(
+        account,
+        proxy,
+        identifier,
+        loginById,
+        (c) => {
+          ctx = c
+        },
+        (p) => {
+          page = p
+        }
+      )
+      keepOpen =
+        !isCurrentBrowserHeadless() &&
+        !opts?.closeAfterLogin &&
+        (result.ok || result.status === 'checkpoint')
+      // Khi đăng nhập thất bại, chụp ảnh trang đang dừng để dễ chẩn đoán
+      if (!result.ok && page) {
+        const shot = await saveScreenshot(page, account)
+        if (shot) {
+          addLog('warn', `[${account.name}] Đã lưu ảnh chụp màn hình: ${shot}`)
+          return { ...result, message: `${result.message} — Ảnh chụp: ${shot}` }
+        }
+      }
+      if (result.ok) {
+        // Ưu tiên lấy cookie (+ token) bằng extension Get Token Cookie, dự phòng đọc trực tiếp từ context
+        const activeCtx = ctx as BrowserContext | null
+        const extRes = activeCtx ? await extractCookieViaExtension(activeCtx).catch(() => null) : null
+        const latestCookies = extRes?.cookies.length
+          ? extRes.cookies
+          : activeCtx
+            ? cookiesToItems(await activeCtx.cookies().catch(() => []))
+            : []
+        const finalCookies = latestCookies.length ? latestCookies : (result.cookies ?? [])
+        if (finalCookies.length) {
+          persistFreshLoginCookies(account.id, finalCookies, extRes?.token)
+          addLog(
+            'info',
+            extRes?.cookies.length
+              ? `[${account.name}] Đã lấy & lưu ${finalCookies.length} cookie${extRes.token ? ' + token' : ''} bằng extension Get Token Cookie`
+              : `[${account.name}] Đã tự động cập nhật ${finalCookies.length} cookie mới sau khi đăng nhập`
+          )
+        }
+        addLog('success', `[${account.name}] Đăng nhập thành công${keepOpen ? ' — cửa sổ trình duyệt được giữ mở' : ''}`)
+        if (opts?.syncInfo && page) {
+          const updated = await syncAccountInfo(page, account, identifier, loginById).catch(() => [] as string[])
+          if (updated.length) addLog('info', `[${account.name}] Đã cập nhật thông tin: ${updated.join(', ')}`)
+        }
+        return {
+          ...result,
+          cookies: finalCookies.length ? finalCookies : result.cookies,
+          message: `${result.message}${keepOpen ? ' — cửa sổ trình duyệt được giữ mở' : ''}`
+        }
+      }
+      return result
+    } catch (err) {
+      const message = `Lỗi đăng nhập: ${err instanceof Error ? err.message : String(err)}`
+      const recovered = ctx ? await tryRecoverSessionCookies(ctx) : null
+      if (recovered) {
+        keepOpen = !isCurrentBrowserHeadless() && !opts?.closeAfterLogin
+        persistFreshLoginCookies(account.id, recovered)
+        addLog('success', `[${account.name}] Đăng nhập đã thành công — đã tự động cập nhật ${recovered.length} cookie phiên mới`)
+        return { ok: true, cookies: recovered, message: 'Đăng nhập thành công, đã cập nhật cookie phiên mới' }
+      }
+      if (page) {
+        const shot = await saveScreenshot(page, account)
+        if (shot) return { ok: false, message: `${message} — Ảnh chụp: ${shot}` }
+      }
+      return { ok: false, message }
+    } finally {
+      if (keepOpen && ctx) registerOpenContext(account.id, ctx)
+      else await safeClose(ctx)
+    }
+  })()
+
+  try {
+    const settings = getSettings()
+    const manualExtraMs = settings.manualCaptcha ? Math.max(1, settings.manualCaptchaTimeoutMin || 3) * 60_000 : 0
+    const totalMs = LOGIN_TIMEOUT_MS + manualExtraMs
+    return await withTimeout(
+      run,
+      totalMs,
+      `Quá thời gian chờ đăng nhập (${Math.round(totalMs / 60000)} phút) — kiểm tra mạng/proxy và thử tắt "Chạy ẩn" trong Cài đặt`
+    )
+  } catch (err) {
+    // Hết timeout: đóng ngay context để tránh rò rỉ cửa sổ & vòng lặp chạy ngầm
+    keepOpen = false
+    await safeClose(ctx)
+    return { ok: false, message: err instanceof Error ? err.message : String(err) }
+  }
+}
+
 /** Đăng nhập acc bằng UID/email + mật khẩu (+ 2FA nếu có key) và trả về cookie phiên.
  *  Mặc định KHÔNG quét thông tin (tên, bạn bè, 2FA) khi đăng nhập — chỉ quét khi được yêu cầu
  *  (opts.syncInfo=true, dùng trong luồng "Quét thông tin" để lấy dữ liệu ngay sau khi đăng nhập lại). */
 export async function loginWithPassword(
   account: Account,
   proxy?: ProxyInfo | null,
-  opts?: { syncInfo?: boolean }
+  opts?: { syncInfo?: boolean; closeAfterLogin?: boolean }
 ): Promise<LoginResult> {
   // Chờ slot trước rồi mới bắt đầu đếm thời gian — acc xếp hàng chờ không bị tính giờ oan
-  return withSlot(async () => {
-    const run = (async (): Promise<LoginResult> => {
-      let ctx: BrowserContext | null = null
-      let page: Page | null = null
-      // Đăng nhập thành công (hoặc acc rơi vào checkpoint có cookie) → GIỮ cửa sổ trình duyệt mở, không tự đóng
-      let keepOpen = false
-
-      // Ưu tiên đăng nhập bằng UID + mật khẩu; email chỉ dùng khi acc không có UID
-      const loginById = account.uid ? 'UID' : 'email'
-      const identifier = account.uid || account.email
-      if (!account.fbPassword) {
-        return { ok: false, message: 'Acc chưa có mật khẩu Facebook — bổ sung ở phần "Thông tin đăng nhập"' }
-      }
-      if (!identifier) {
-        return { ok: false, message: 'Acc thiếu UID/email để đăng nhập' }
-      }
-      if (isStopRequested()) {
-        return { ok: false, message: 'Đã ngừng đăng nhập theo yêu cầu' }
-      }
-      addLog('info', `[${account.name}] Bắt đầu đăng nhập bằng ${loginById} + mật khẩu...`)
-
-      try {
-        const result = await doLoginSteps(
-          account,
-          proxy,
-          identifier,
-          loginById,
-          (c) => {
-            ctx = c
-          },
-          (p) => {
-            page = p
-          }
-        )
-        keepOpen = result.ok || !!result.status
-        // Khi đăng nhập thất bại, chụp ảnh trang đang dừng để dễ chẩn đoán
-        if (!result.ok && page) {
-          const shot = await saveScreenshot(page, account)
-          if (shot) {
-            addLog('warn', `[${account.name}] Đã lưu ảnh chụp màn hình: ${shot}`)
-            return { ...result, message: `${result.message} — Ảnh chụp: ${shot}` }
-          }
-        }
-        if (result.ok) {
-          addLog('success', `[${account.name}] Đăng nhập thành công — cửa sổ trình duyệt được giữ mở`)
-          // Chỉ quét thông tin thật từ Facebook (tên, số bạn bè, email, 2FA) khi được yêu cầu —
-          // đăng nhập thường không cần, tránh làm chậm và phát sinh request thừa
-          if (opts?.syncInfo && page) {
-            const updated = await syncAccountInfo(page, account, identifier, loginById).catch(() => [] as string[])
-            if (updated.length) addLog('info', `[${account.name}] Đã cập nhật thông tin: ${updated.join(', ')}`)
-          }
-          return { ...result, message: `${result.message} — cửa sổ trình duyệt được giữ mở` }
-        }
-        return result
-      } catch (err) {
-        const message = `Lỗi đăng nhập: ${err instanceof Error ? err.message : String(err)}`
-        // Dù gặp lỗi ở cuối phiên, nếu đã có cookie phiên (c_user + xs) thì đăng nhập thực tế đã thành
-        // công — vẫn lưu cookie cho các lần sau thay vì bỏ phí.
-        const recovered = ctx ? await tryRecoverSessionCookies(ctx) : null
-        if (recovered) {
-          keepOpen = true
-          addLog('success', `[${account.name}] Đăng nhập đã thành công (đã lấy cookie phiên) — cửa sổ trình duyệt được giữ mở`)
-          return { ok: true, cookies: recovered, message: 'Đăng nhập thành công, đã lấy cookie phiên mới — cửa sổ trình duyệt được giữ mở' }
-        }
-        if (page) {
-          const shot = await saveScreenshot(page, account)
-          if (shot) return { ok: false, message: `${message} — Ảnh chụp: ${shot}` }
-        }
-        return { ok: false, message }
-      } finally {
-        // Chỉ đóng trình duyệt khi đăng nhập thất bại — thành công thì giữ cửa sổ mở và ghi nhận để giao diện biết
-        if (keepOpen && ctx) registerOpenContext(account.id, ctx)
-        else await safeClose(ctx)
-      }
-    })()
-
-    try {
-      // Bật "Chờ xác minh thủ công" thì cộng thêm thời gian chờ giải CAPTCHA vào giới hạn phiên
-      const settings = getSettings()
-      const manualExtraMs = settings.manualCaptcha ? Math.max(1, settings.manualCaptchaTimeoutMin || 3) * 60_000 : 0
-      const totalMs = LOGIN_TIMEOUT_MS + manualExtraMs
-      return await withTimeout(
-        run,
-        totalMs,
-        `Quá thời gian chờ đăng nhập (${Math.round(totalMs / 60000)} phút) — kiểm tra mạng/proxy và thử tắt "Chạy ẩn" trong Cài đặt`
-      )
-    } catch (err) {
-      return { ok: false, message: err instanceof Error ? err.message : String(err) }
-    }
-  })
+  return withSlot(() => loginWithPasswordUnlocked(account, proxy, opts))
 }
 
-/** Acc có cookie phiên (c_user/xs/fr/datr/sb) thì có thể đăng nhập bằng cookie trước. */
+let cookieLoginActive = 0
+const cookieLoginWaiters: Array<() => void> = []
+
+async function withCookieLoginSlot<T>(fn: () => Promise<T>): Promise<T> {
+  const limit = Math.max(getSettings().concurrency * 2, 6)
+  while (cookieLoginActive >= limit) {
+    await new Promise<void>((r) => cookieLoginWaiters.push(r))
+  }
+  cookieLoginActive += 1
+  try {
+    return await fn()
+  } finally {
+    cookieLoginActive -= 1
+    const next = cookieLoginWaiters.shift()
+    if (next) next()
+  }
+}
+
+/** Acc có cookie phiên thực sự (có `xs` kèm `c_user` hoặc `uid`) thì ưu tiên đăng nhập bằng cookie trước. */
 function hasSessionCookies(account: Account): boolean {
-  return (account.cookies ?? []).some((c) => SESSION_COOKIE_NAMES.includes(c.name.toLowerCase()))
+  const cookies = account.cookies ?? []
+  const hasXs = cookies.some((c) => c.name.toLowerCase() === 'xs' && Boolean(c.value?.trim()))
+  const hasCUser = cookies.some((c) => c.name.toLowerCase() === 'c_user' && Boolean(c.value?.trim()))
+  return hasXs && (hasCUser || Boolean(account.uid?.trim()))
 }
 
 /**
@@ -944,77 +1018,126 @@ export async function loginWithCookie(
   proxy?: ProxyInfo | null,
   opts?: { syncInfo?: boolean }
 ): Promise<LoginResult> {
-  if (isStopRequested()) {
-    return { ok: false, message: 'Đã ngừng đăng nhập theo yêu cầu' }
-  }
-  let ctx: BrowserContext | null = null
-  let keepOpen = false
-  try {
-    // KHÔNG skipCookies — mang theo cookie đã lưu để thử phục hồi phiên cũ
-    ctx = await openContext(account, proxy)
-    const page = await ctx.newPage()
-    // Ghi nhận cửa sổ ngay khi mở để tự xếp theo bố cục lưới đã lưu (cols × rows);
-    // chỉ khi acc chưa có cửa sổ đang giữ mở để tránh đăng nhập lại thất bại mất cửa sổ cũ
-    if (!getOpenContextAccountIds().includes(account.id)) registerOpenContext(account.id, ctx)
-    page.setDefaultTimeout(20000)
-    await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => undefined)
-    await sleep(randInt(3000, 5000))
-
-    const items = cookiesToItems(await ctx.cookies())
-    const hasCUser = items.some((c) => c.name === 'c_user')
-    const url = page.url().toLowerCase()
-    const onLoginPage = url.includes('/login') || url.includes('login.php')
-    const state = await detectState(page)
-    addLog(
-      'info',
-      `[${account.name}] Thử đăng nhập bằng cookie: trạng thái=${state}, c_user=${hasCUser ? 'có' : 'không'}, URL=${page.url()}`
-    )
-
-    // Acc bị khóa/vô hiệu hóa — dù còn cookie phiên cũng không đăng nhập được
-    if (state === 'banned') {
-      return { ok: false, status: 'banned', message: 'Acc đang bị vô hiệu hóa / khóa (banned) — không đăng nhập được' }
+  return withCookieLoginSlot(async () => {
+    if (isStopRequested()) {
+      return { ok: false, message: 'Đã ngừng đăng nhập theo yêu cầu' }
     }
+    let ctx: BrowserContext | null = null
+    let keepOpen = false
+    const run = (async (): Promise<LoginResult> => {
+      try {
+        // Nếu acc có `xs` + `uid` nhưng thiếu cookie `c_user`, tự bổ sung `c_user` từ `uid` để đăng nhập bằng cookie thành công
+        const hasCUserInAccount = (account.cookies ?? []).some((c) => c.name.toLowerCase() === 'c_user' && Boolean(c.value?.trim()))
+        const accountForCookieLogin: Account =
+          !hasCUserInAccount && account.uid?.trim()
+            ? {
+                ...account,
+                cookies: [
+                  ...(account.cookies ?? []),
+                  { name: 'c_user', value: account.uid.trim(), domain: '.facebook.com', path: '/', httpOnly: false, secure: true, sameSite: 'None' }
+                ]
+              }
+            : account
+        // Mở trình duyệt kèm extension Get Token Cookie và dùng extension để Import cookie (dự phòng ctx.addCookies nếu extension chưa nạp)
+        ctx = await openContext(accountForCookieLogin, proxy, { skipCookies: true, useCookieExtension: true })
+        const page = ctx.pages()[0] ?? (await ctx.newPage())
+        if (!getOpenContextAccountIds().includes(account.id)) registerOpenContext(account.id, ctx)
+        page.setDefaultTimeout(20000)
 
-    if (hasCUser && !onLoginPage) {
-      if (state === 'checkpoint') {
-        if (isCurrentBrowserHeadless()) {
+        const cookieStr = accountForCookieLogin.cookies.map((c) => `${c.name}=${c.value}`).join(';')
+        const importedByExt = await importCookieViaExtension(ctx, cookieStr)
+        if (importedByExt) {
+          addLog('info', `[${account.name}] Đã nhập cookie bằng extension Get Token Cookie — đang mở facebook.com...`)
+        } else {
+          // Dự phòng khi không nạp được extension (offline / lỗi giải nén)
+          const pwCookies = accountForCookieLogin.cookies.map((c) => ({
+            name: c.name,
+            value: c.value,
+            domain: c.domain || '.facebook.com',
+            path: c.path || '/',
+            httpOnly: c.httpOnly,
+            secure: c.secure,
+            sameSite: c.sameSite
+          }))
+          if (pwCookies.length) await ctx.addCookies(pwCookies)
+        }
+
+        await page.goto('https://www.facebook.com/', { waitUntil: 'domcontentloaded', timeout: 45000 }).catch(() => undefined)
+        await sleep(randInt(3000, 5000))
+
+        const items = cookiesToItems(await ctx.cookies())
+        const hasCUser = items.some((c) => c.name === 'c_user' && Boolean(c.value))
+        const hasXs = items.some((c) => c.name === 'xs' && Boolean(c.value))
+        const url = page.url().toLowerCase()
+        const onLoginPage = url.includes('/login') || url.includes('login.php')
+        const state = await detectState(page)
+        addLog(
+          'info',
+          `[${account.name}] Thử đăng nhập bằng cookie${importedByExt ? ' (Get Token Cookie)' : ''}: trạng thái=${state}, c_user=${hasCUser ? 'có' : 'không'}, xs=${hasXs ? 'có' : 'không'}, URL=${page.url()}`
+        )
+
+        if (state === 'banned') {
+          return { ok: false, status: 'banned', message: 'Acc đang bị vô hiệu hóa / khóa (banned) — không đăng nhập được' }
+        }
+
+        if (hasCUser && hasXs && !onLoginPage) {
+          if (state === 'checkpoint') {
+            if (isCurrentBrowserHeadless()) {
+              return {
+                ok: false,
+                status: 'checkpoint',
+                cookies: items,
+                message: 'Acc bị checkpoint nhưng trình duyệt đang chạy ẩn — hãy tắt "Chạy ẩn" trong Cài đặt rồi thử lại'
+              }
+            }
+            keepOpen = true
+            return {
+              ok: false,
+              status: 'checkpoint',
+              cookies: items,
+              message: 'Cookie còn phiên nhưng acc đang bị checkpoint — cửa sổ trình duyệt được giữ mở để xác minh thủ công'
+            }
+          }
+          keepOpen = !isCurrentBrowserHeadless()
+          // Lấy lại cookie (+ token) mới nhất qua extension Get Token Cookie sau khi đăng nhập thành công
+          const extRes = await extractCookieViaExtension(ctx).catch(() => null)
+          const finalCookies = extRes?.cookies.length ? extRes.cookies : items
+          persistFreshLoginCookies(account.id, finalCookies, extRes?.token)
+          addLog(
+            'info',
+            extRes?.cookies.length
+              ? `[${account.name}] Đã cập nhật ${finalCookies.length} cookie${extRes.token ? ' + token' : ''} mới qua extension Get Token Cookie`
+              : `[${account.name}] Đã tự động cập nhật ${finalCookies.length} cookie mới sau khi đăng nhập bằng cookie`
+          )
+          if (opts?.syncInfo) {
+            await syncAccountInfo(page, account).catch(() => undefined)
+          }
           return {
-            ok: false,
-            status: 'checkpoint',
-            cookies: items,
-            message: 'Acc bị checkpoint nhưng trình duyệt đang chạy ẩn — hãy tắt "Chạy ẩn" trong Cài đặt rồi thử lại'
+            ok: true,
+            cookies: finalCookies,
+            message:
+              state === 'live'
+                ? `Đăng nhập bằng cookie${importedByExt ? ' (Get Token Cookie)' : ''} thành công (đã cập nhật cookie mới)`
+                : `Đã có phiên hợp lệ bằng cookie${importedByExt ? ' (Get Token Cookie)' : ''} (đã cập nhật cookie mới)`
           }
         }
-        keepOpen = true
-        return {
-          ok: false,
-          status: 'checkpoint',
-          cookies: items,
-          message: 'Cookie còn phiên nhưng acc đang bị checkpoint — cửa sổ trình duyệt được giữ mở để xác minh thủ công'
-        }
+        return { ok: false, message: 'Cookie không còn hiệu lực (phiên đã chết)' }
+      } catch (err) {
+        return { ok: false, message: `Không dùng được cookie: ${err instanceof Error ? err.message : String(err)}` }
+      } finally {
+        if (keepOpen && ctx) registerOpenContext(account.id, ctx)
+        else await safeClose(ctx)
       }
-      keepOpen = true
-      // Chỉ quét thông tin thật từ Facebook khi được yêu cầu (đăng nhập thường không cần)
-      if (opts?.syncInfo) {
-        await syncAccountInfo(page, account).catch(() => undefined)
-      }
-      return {
-        ok: true,
-        cookies: items,
-        message:
-          state === 'live'
-            ? 'Đăng nhập bằng cookie thành công — cửa sổ trình duyệt được giữ mở'
-            : 'Đã có phiên hợp lệ bằng cookie — cửa sổ trình duyệt được giữ mở'
-      }
+    })()
+
+    try {
+      return await withTimeout(run, 60_000, 'Quá thời gian kiểm tra cookie (60 giây)')
+    } catch (err) {
+      keepOpen = false
+      await safeClose(ctx)
+      return { ok: false, message: err instanceof Error ? err.message : String(err) }
     }
-    return { ok: false, message: 'Cookie không còn hiệu lực (phiên đã chết)' }
-  } catch (err) {
-    return { ok: false, message: `Không dùng được cookie: ${err instanceof Error ? err.message : String(err)}` }
-  } finally {
-    // Đăng nhập bằng cookie thành công (hoặc checkpoint giữ mở) → ghi nhận context để giao diện hiển thị
-    if (keepOpen && ctx) registerOpenContext(account.id, ctx)
-    else await safeClose(ctx)
-  }
+  })
 }
 
 /**
@@ -1029,6 +1152,44 @@ export async function loginAccount(
   proxy?: ProxyInfo | null,
   opts?: { syncInfo?: boolean }
 ): Promise<LoginResult> {
+  const settings = getSettings()
+  const targetEngine = pickEngineForAccount(settings.browserEngine ?? 'camoufox', account)
+  if (targetEngine === 'camoufox') {
+    const cfStatus = await getCamoufoxStatus()
+    if (!cfStatus.available) {
+      const errMsg = `Chế độ luôn dùng Camoufox nhưng chưa sẵn sàng (Python=${cfStatus.pythonVersion ?? 'none'}) — đã chặn fallback sang Chromium`
+      addLog('error', `[${account.name}] ${errMsg}`, account.id, account.name)
+      return { ok: false, message: errMsg }
+    }
+    const cfRes = await withSlot(() =>
+      runCamoufoxSession(account, proxy, {
+        mode: 'login',
+        keepOpen: true,
+        keepOpenOnFail: settings.closeBrowserOnLoginFail === false,
+        timeoutMs: 180_000
+      })
+    )
+    if (cfRes.ok && cfRes.status === 'LIVE') {
+      if (cfRes.cookies?.length) {
+        persistFreshLoginCookies(account.id, cfRes.cookies)
+      }
+      const cur = getAccount(account.id)
+      if (cur) {
+        upsertAccount({ ...cur, status: 'live', checkpointType: undefined, lastCheck: Date.now() })
+      }
+      return { ok: true, status: 'live', cookies: cfRes.cookies, message: cfRes.message }
+    }
+    if (cfRes.status === 'CHECKPOINT_956' || cfRes.status === 'CHECKPOINT_282') {
+      const cpType: CheckpointType = cfRes.status === 'CHECKPOINT_956' ? '956' : '282'
+      const cur = getAccount(account.id)
+      if (cur) {
+        upsertAccount({ ...cur, status: 'checkpoint', checkpointType: cpType, lastCheck: Date.now() })
+      }
+      return { ok: false, status: 'checkpoint', checkpointType: cpType, message: cfRes.message }
+    }
+    return { ok: false, message: cfRes.message }
+  }
+
   if (hasSessionCookies(account)) {
     const cookieResult = await loginWithCookie(account, proxy, opts)
     if (cookieResult.ok) return cookieResult

@@ -12,11 +12,14 @@ export function cookiesToItems(
   cookies: Array<{ name: string; value: string; domain: string; path?: string; httpOnly?: boolean; secure?: boolean; sameSite?: string }>
 ): CookieItem[] {
   return cookies
-    .filter((c) => c.domain.includes('facebook.com'))
+    .filter((c) => {
+      const d = c.domain.toLowerCase()
+      return d === 'facebook.com' || d.endsWith('.facebook.com')
+    })
     .map((c) => ({
       name: c.name,
       value: c.value,
-      domain: c.domain.startsWith('.') ? c.domain : `.${c.domain}`,
+      domain: c.domain,
       path: c.path || '/',
       httpOnly: c.httpOnly ?? false,
       secure: c.secure ?? true,
@@ -120,7 +123,7 @@ async function detectTwoFaStatus(page: Page, account: Account): Promise<boolean 
   if (/two_step|two step/i.test(url)) return true
   // Trang two_factor của Account Center → phân loại màn hình thiết lập (TẮT) hay quản lý (BẬT)
   if (url.includes('accountscenter') && url.includes('two_factor')) {
-    const state = classifyTwoFactorScreen(page)
+    const state = await classifyTwoFactorScreen(page)
     if (state !== null) return state
     // Nhập lại mật khẩu mà không bị hỏi mã 2FA → chắc chắn 2FA đang TẮT
     if (didReauth) return false

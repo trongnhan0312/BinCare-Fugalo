@@ -1,16 +1,21 @@
 // ===== Quản lý trình duyệt Playwright + giới hạn số phiên chạy song song =====
 
-import { screen } from 'electron'
+import { app, screen } from 'electron'
+import { mkdirSync, rmSync } from 'node:fs'
+import { join } from 'node:path'
 import { chromium, type Browser, type BrowserContext, type BrowserContextOptions, type Page } from 'playwright-core'
 import { getProxy, getSettings } from '../store'
 import { addLog } from '../store'
-import { findChromeExecutable, tryAutoDownloadBundledBrowser } from './browserInstall'
+import { findChromeExecutable, getBrowserStatus, tryAutoDownloadBundledBrowser } from './browserInstall'
+import { ensureCookieExtension } from './cookieExtension'
+import { clearAccountBrowserData, getOrCreateAccountProfile, pickEngineForAccount } from './profileStore'
 import type { Account, CookieItem, ProxyInfo } from '../types'
 
 let browser: Browser | null = null
 let browserPromise: Promise<Browser> | null = null
-// Trạng thái headless của trình duyệt đang dùng — để cảnh báo khi cần giải CAPTCHA thủ công
+// Trạng thái headless và tên nhân trình duyệt đang dùng — ghi vào nhật ký để người dùng dễ theo dõi
 let currentHeadless = true
+let currentBrowserLabel = 'Chromium'
 
 // ---------- Chromium browser riêng cho checkpoint 282 (video selfie cần camera ảo) ----------
 // Flag --use-fake-device-for-media-stream chỉ hoạt động trên Chromium, KHÔNG hoạt động trên
@@ -30,14 +35,13 @@ const STEALTH_SCRIPT = `
     get: () => false,
     configurable: true
   })
-  // Xóa deleteProperty trên navigator以防 Facebook gọi delete navigator.webdriver
   try {
-    delete (navigator).__proto__.webdriver
-  } catch(e) {}
+    delete Object.getPrototypeOf(navigator).webdriver
+  } catch (e) {}
 
   // 2) Giả lập chrome object (Chrome DevTools Protocol) — headless không có
   if (!window.chrome) {
-    (window as any).chrome = {
+    window.chrome = {
       app: {
         isInstalled: false,
         InstallState: { DISABLED: 'disabled', INSTALLED: 'installed', NOT_INSTALLED: 'not_installed' },
@@ -61,7 +65,7 @@ const STEALTH_SCRIPT = `
       { name: 'Chrome PDF Viewer', filename: 'mhjfbmdgcfjbbpaeojofohoefgiehjai', description: '' },
       { name: 'Native Client', filename: 'internal-nacl-plugin', description: '' }
     ]
-    const arr = plugins.map(p => {
+    const arr = plugins.map((p) => {
       const plugin = Object.create(Plugin.prototype)
       Object.defineProperties(plugin, {
         name: { value: p.name },
@@ -74,11 +78,11 @@ const STEALTH_SCRIPT = `
     Object.defineProperty(navigator, 'plugins', {
       get: () => {
         const list = Object.create(PluginArray.prototype)
-        arr.forEach((p, i) => (list as any)[i] = p)
+        arr.forEach((p, i) => { list[i] = p })
         Object.defineProperties(list, {
           length: { value: arr.length },
-          item: { value: (i: number) => arr[i] || null },
-          namedItem: { value: (n: string) => arr.find(p => p.name === n) || null },
+          item: { value: (i) => arr[i] || null },
+          namedItem: { value: (n) => arr.find((p) => p.name === n) || null },
           refresh: { value: () => {} }
         })
         return list
@@ -90,7 +94,7 @@ const STEALTH_SCRIPT = `
   // 4) Giả lập languages — phải có 'en-US' hoặc 'vi'
   if (!navigator.languages || navigator.languages.length === 0) {
     Object.defineProperty(navigator, 'languages', {
-      get: () => ['en-US', 'en'],
+      get: () => ['vi-VN', 'vi', 'en-US', 'en'],
       configurable: true
     })
   }
@@ -98,75 +102,66 @@ const STEALTH_SCRIPT = `
   // 5) Che Permissions API — headless trả 'denied' cho camera/microphone
   if (navigator.permissions) {
     const origQuery = navigator.permissions.query.bind(navigator.permissions)
-    navigator.permissions.query = async (desc: PermissionDescriptor) => {
-      if (desc.name === 'camera' || desc.name === 'microphone' || desc.name === 'notifications') {
-        return { state: 'prompt' as PermissionState, onchange: null }
+    navigator.permissions.query = async (desc) => {
+      if (desc && (desc.name === 'camera' || desc.name === 'microphone' || desc.name === 'notifications')) {
+        return { state: 'prompt', onchange: null }
       }
       return origQuery(desc)
     }
   }
 
-  // 6) Mask WebGL fingerprint — headless revealer Franco
-  const getParameter = WebGLRenderingContext.prototype.getParameter
-  WebGLRenderingContext.prototype.getParameter = function(param: number) {
-    // UNMASKED_VENDOR_WEBGL
-    if (param === 0x9245) return 'Intel Inc.'
-    // UNMASKED_RENDERER_WEBGL
-    if (param === 0x9246) return 'Intel Iris OpenGL Engine'
-    return getParameter.call(this, param)
-  }
-  const getParameter2 = (WebGL2RenderingContext.prototype as any).getParameter
-  if (getParameter2) {
-    (WebGL2RenderingContext.prototype as any).getParameter = function(param: number) {
+  // 6) Mask WebGL fingerprint
+  if (typeof WebGLRenderingContext !== 'undefined') {
+    const getParameter = WebGLRenderingContext.prototype.getParameter
+    WebGLRenderingContext.prototype.getParameter = function (param) {
       if (param === 0x9245) return 'Intel Inc.'
       if (param === 0x9246) return 'Intel Iris OpenGL Engine'
-      return getParameter2.call(this, param)
+      return getParameter.call(this, param)
+    }
+  }
+  if (typeof WebGL2RenderingContext !== 'undefined') {
+    const getParameter2 = WebGL2RenderingContext.prototype.getParameter
+    if (getParameter2) {
+      WebGL2RenderingContext.prototype.getParameter = function (param) {
+        if (param === 0x9245) return 'Intel Inc.'
+        if (param === 0x9246) return 'Intel Iris OpenGL Engine'
+        return getParameter2.call(this, param)
+      }
     }
   }
 
-  // 7) Che iframe contentWindow tự đụng → bị detect automation
+  // 7) Che iframe contentWindow
   try {
     const origAttachShadow = HTMLElement.prototype.attachShadow
-    HTMLElement.prototype.attachShadow = function() {
-      return origAttachShadow.apply(this, arguments as any)
+    HTMLElement.prototype.attachShadow = function () {
+      return origAttachShadow.apply(this, arguments)
     }
-  } catch(e) {}
+  } catch (e) {}
 
-  // 8) Override toString() để cheat không bị detect function override
+  // 8) Override toString() để tránh detect function override
   const nativeToString = Function.prototype.toString
-  Function.prototype.toString = function() {
+  Function.prototype.toString = function () {
     if (this === Function.prototype.toString) return 'function toString() { [native code] }'
     return nativeToString.call(this)
   }
 
-  // 9) Che navigator.connection (thông tin mạng) — headless có thể leak
+  // 9) Che navigator.connection
   if (navigator.connection) {
     Object.defineProperty(navigator.connection, 'rtt', { get: () => 50, configurable: true })
-  }
-
-  // 10) Cheat time zone — dùng timezone máy host thay vì UTC mặc định của headless
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone
-  if (tz) {
-    Date.prototype.getTimezoneOffset = function() {
-      // Chuyển timezone name thành offset (phút) — đơn giản: trả về offset thực tế
-      const d = new Date(this.valueOf())
-      const utc = new Date(d.toLocaleString('en-US', { timeZone: 'UTC' }))
-      const local = new Date(d.toLocaleString('en-US', { timeZone: tz }))
-      return Math.round((utc.getTime() - local.getTime()) / 60000)
-    }
   }
 })()
 `
 
+const LINUX_SANDBOX_ARGS = process.platform === 'linux' ? ['--no-sandbox'] : []
+
 const CHECKPOINT_LAUNCH_ARGS = [
   '--disable-blink-features=AutomationControlled',
   '--disable-infobars',
-  '--no-sandbox',
+  ...LINUX_SANDBOX_ARGS,
   '--disable-dev-shm-usage',
   // Camera ảo qua JS injection (addInitScript) — flag --use-fake-device-for-media-stream
   // chỉ tạo màn hình đen nên Facebook không chấp nhận. Script inject canvas face video.
   '--use-fake-ui-for-media-stream',
-  '--disable-web-security',
   // ===== Anti-detect =====
   '--disable-component-update',
   '--disable-background-networking',
@@ -362,14 +357,25 @@ const FACE_VIDEO_SCRIPT = `
         }
         c.putImageData(imageData, 0, 0);
       }
-      requestAnimationFrame(draw);
+      if (!stopped) rafId = requestAnimationFrame(draw);
     }
+    let stopped = false;
+    let rafId = 0;
+    let actx = null;
+    let osc = null;
     draw();
     const vs = canvas.captureStream(24);
+    const cleanup = () => {
+      if (stopped) return;
+      stopped = true;
+      if (rafId) cancelAnimationFrame(rafId);
+      try { if (osc) osc.stop(); } catch (e) {}
+      try { if (actx && actx.state !== 'closed') actx.close(); } catch (e) {}
+    };
     if (constraints.audio) {
       try {
-        const actx = new AudioContext();
-        const osc = actx.createOscillator();
+        actx = new AudioContext();
+        osc = actx.createOscillator();
         const gain = actx.createGain();
         gain.gain.value = 0;
         const dest = actx.createMediaStreamDestination();
@@ -377,6 +383,10 @@ const FACE_VIDEO_SCRIPT = `
         for (const tr of dest.stream.getTracks()) vs.addTrack(tr);
       } catch(e) {}
     }
+    for (const tr of vs.getTracks()) {
+      tr.addEventListener('ended', cleanup);
+    }
+    window.addEventListener('pagehide', cleanup, { once: true });
     return vs;
   };
 })()
@@ -391,57 +401,60 @@ export function getCheckpointBrowser(): Promise<Browser> {
   if (checkpointBrowserPromise) return checkpointBrowserPromise
 
   checkpointBrowserPromise = (async () => {
-    addLog('info', '[checkpoint] Đang khởi động Chromium checkpoint browser (camera ảo)...')
-    const settings = getSettings()
-    const headless = false // checkpoint luôn hiện cửa sổ
-    const launchOpts = { headless, args: CHECKPOINT_LAUNCH_ARGS, timeout: 60000 }
-    let lastErr: unknown = null
+    try {
+      addLog('info', '[checkpoint] Đang khởi động Chromium checkpoint browser (camera ảo)...')
+      const headless = false // checkpoint luôn hiện cửa sổ
+      const launchOpts = { headless, args: CHECKPOINT_LAUNCH_ARGS, timeout: 60000 }
+      let lastErr: unknown = null
 
-    // 1) Thử Chromium bundled (Playwright) — camera ảo hoạt động tốt nhất
-    const dl = await tryAutoDownloadBundledBrowser()
-    addLog('info', `[checkpoint] tryAutoDownloadBundledBrowser: ok=${dl.ok}`)
-    if (dl.ok) {
-      try {
-        checkpointBrowser = await chromium.launch(launchOpts)
-        addLog('info', '[checkpoint] Đã khởi động Chromium bundled cho checkpoint (camera ảo)')
-      } catch (err) {
-        lastErr = err
-        addLog('warn', `[checkpoint] Chromium.launch thất bại: ${err instanceof Error ? err.message : String(err)}`)
-      }
-    }
-
-    // 2) Nếu Chromium bundled không có — thử cài Chromium qua playwright
-    if (!checkpointBrowser) {
-      addLog('info', '[checkpoint] Thử force reinstall Chromium...')
-      const { ensureBundledBrowser } = await import('./browserInstall')
-      const res = await ensureBundledBrowser(true) // force reinstall
-      addLog('info', `[checkpoint] ensureBundledBrowser(force): ok=${res.ok}`)
-      if (res.ok) {
+      // 1) Thử Chromium bundled (Playwright) — camera ảo hoạt động tốt nhất
+      const dl = await tryAutoDownloadBundledBrowser()
+      addLog('info', `[checkpoint] tryAutoDownloadBundledBrowser: ok=${dl.ok}`)
+      if (dl.ok) {
         try {
           checkpointBrowser = await chromium.launch(launchOpts)
-          addLog('info', '[checkpoint] Đã tải và khởi động Chromium bundled cho checkpoint')
+          addLog('info', '[checkpoint] Đã khởi động Chromium bundled cho checkpoint (camera ảo)')
         } catch (err) {
           lastErr = err
-          addLog('warn', `[checkpoint] Chromium.launch (sau reinstall) thất bại: ${err instanceof Error ? err.message : String(err)}`)
+          addLog('warn', `[checkpoint] Chromium.launch thất bại: ${err instanceof Error ? err.message : String(err)}`)
         }
       }
-    }
 
-    if (!checkpointBrowser) {
-      checkpointBrowserPromise = null
-      const msg = lastErr instanceof Error ? lastErr.message : String(lastErr)
-      addLog('error', `[checkpoint] Không thể khởi động Chromium: ${msg}`)
-      throw new Error(`Không thể khởi động Chromium cho video selfie: ${msg}`)
-    }
-
-    checkpointBrowser.on('disconnected', () => {
-      addLog('warn', '[checkpoint] Chromium checkpoint browser đã ngắt kết nối')
-      if (checkpointBrowser !== null) {
-        checkpointBrowser = null
-        checkpointBrowserPromise = null
+      // 2) Nếu Chromium bundled không có — thử cài Chromium qua playwright
+      if (!checkpointBrowser) {
+        addLog('info', '[checkpoint] Thử force reinstall Chromium...')
+        const { ensureBundledBrowser } = await import('./browserInstall')
+        const res = await ensureBundledBrowser(true) // force reinstall
+        addLog('info', `[checkpoint] ensureBundledBrowser(force): ok=${res.ok}`)
+        if (res.ok) {
+          try {
+            checkpointBrowser = await chromium.launch(launchOpts)
+            addLog('info', '[checkpoint] Đã tải và khởi động Chromium bundled cho checkpoint')
+          } catch (err) {
+            lastErr = err
+            addLog('warn', `[checkpoint] Chromium.launch (sau reinstall) thất bại: ${err instanceof Error ? err.message : String(err)}`)
+          }
+        }
       }
-    })
-    return checkpointBrowser
+
+      if (!checkpointBrowser) {
+        const msg = lastErr instanceof Error ? lastErr.message : String(lastErr)
+        addLog('error', `[checkpoint] Không thể khởi động Chromium: ${msg}`)
+        throw new Error(`Không thể khởi động Chromium cho video selfie: ${msg}`)
+      }
+
+      checkpointBrowser.on('disconnected', () => {
+        addLog('warn', '[checkpoint] Chromium checkpoint browser đã ngắt kết nối')
+        if (checkpointBrowser !== null) {
+          checkpointBrowser = null
+          checkpointBrowserPromise = null
+        }
+      })
+      return checkpointBrowser
+    } catch (err) {
+      checkpointBrowserPromise = null
+      throw err
+    }
   })()
   return checkpointBrowserPromise
 }
@@ -502,15 +515,45 @@ export function closeExistingOpenContext(accountId: string): void {
   }
 }
 
+const externalOpenContexts = new Map<string, () => void>()
+
+export function registerExternalOpenContext(accountId: string, closeFn: () => void): void {
+  const prev = externalOpenContexts.get(accountId)
+  if (prev) {
+    try {
+      prev()
+    } catch {
+      // ignore
+    }
+  }
+  externalOpenContexts.set(accountId, closeFn)
+  notifyOpenContextsChange()
+}
+
+export function unregisterExternalOpenContext(accountId: string): void {
+  if (externalOpenContexts.delete(accountId)) {
+    notifyOpenContextsChange()
+  }
+}
+
 /** Danh sách id tài khoản đang có cửa sổ trình duyệt được giữ mở. */
 export function getOpenContextAccountIds(): string[] {
-  return [...openContexts.keys()]
+  return [...new Set([...openContexts.keys(), ...externalOpenContexts.keys()])]
 }
 
 /** Đóng tất cả cửa sổ trình duyệt đang giữ mở (sau đăng nhập). Trả về số cửa sổ đã đóng. */
 export async function closeAllOpenContexts(): Promise<number> {
   const contexts = [...openContexts.values()]
   const ids = [...openContexts.keys()]
+  const extClosers = [...externalOpenContexts.entries()]
+  externalOpenContexts.clear()
+  for (const [, closeFn] of extClosers) {
+    try {
+      closeFn()
+    } catch {
+      // ignore
+    }
+  }
   await Promise.all(
     contexts.map(async (ctx) => {
       try {
@@ -534,7 +577,7 @@ export async function closeAllOpenContexts(): Promise<number> {
     browserPromise = null
   }
 
-  return contexts.length
+  return contexts.length + extClosers.length
 }
 
 // ---------- Cờ "dừng toàn bộ thao tác" (đăng nhập, check, giải checkpoint...) ----------
@@ -565,10 +608,24 @@ const SAFE_CLOSE_TIMEOUT_MS = 8000
  *  cửa sổ sẽ "được coi là đã đóng" sau 8 giây để luồng chính không bị block. */
 export async function safeCloseContext(ctx: BrowserContext | null): Promise<void> {
   if (!ctx) return
-  await Promise.race([
-    ctx.close().catch(() => undefined),
-    new Promise<void>((r) => setTimeout(r, SAFE_CLOSE_TIMEOUT_MS))
-  ])
+  let timer: NodeJS.Timeout | null = null
+  let timedOut = false
+  try {
+    await Promise.race([
+      ctx.close().catch(() => undefined),
+      new Promise<void>((r) => {
+        timer = setTimeout(() => {
+          timedOut = true
+          r()
+        }, SAFE_CLOSE_TIMEOUT_MS)
+      })
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+    if (timedOut) {
+      allContexts.delete(ctx)
+    }
+  }
 }
 
 // ---------- Sắp xếp cửa sổ trình duyệt thành lưới (cols × rows theo cài đặt) ----------
@@ -620,10 +677,77 @@ export function arrangeOpenContexts(force = false): void {
 
 let forceArrange = false // Bật khi user bấm "Sắp xếp ngay" — bypass browserAutoArrange
 
+export interface GridBoundsOpts {
+  browserCols?: number
+  browserRows?: number
+  browserWinW?: number
+  browserWinH?: number
+  browserGap?: number
+  browserFitScreen?: boolean
+}
+
+/**
+ * Tính tọa độ & kích thước cửa sổ trình duyệt cho vị trí `index` trong lưới `cols × rows`.
+ * - Khi `browserFitScreen !== false` (mặc định): chia đều khít toàn màn hình `workArea`
+ *   (ví dụ 3 cửa sổ trên 1 hàng, mỗi cửa sổ rộng 1/3 màn hình và cao hết `workArea.height`).
+ * - Khi `browserFitScreen === false`: dùng kích thước thủ công `browserWinW × browserWinH` căn giữa.
+ */
+export function computeBrowserGridBounds(
+  workArea: { x: number; y: number; width: number; height: number },
+  index: number,
+  totalWindows: number,
+  opts: GridBoundsOpts
+): { left: number; top: number; width: number; height: number } {
+  const cols = Math.max(1, Math.min(10, opts.browserCols || 3))
+  const rows = Math.max(1, Math.min(10, opts.browserRows || 1))
+  const gap = Math.max(0, Math.min(50, opts.browserGap ?? 2))
+  const fitScreen = opts.browserFitScreen ?? true
+  const visibleRows = Math.min(rows, Math.max(1, Math.ceil(Math.max(1, totalWindows) / cols)))
+
+  const col = index % cols
+  const row = Math.floor(index / cols)
+  const displayRow = Math.min(row, visibleRows - 1)
+
+  if (fitScreen) {
+    const cellW = Math.floor((workArea.width - gap * (cols - 1)) / cols)
+    const cellH = Math.floor((workArea.height - gap * (visibleRows - 1)) / visibleRows)
+    const left = workArea.x + col * (cellW + gap)
+    const top = workArea.y + displayRow * (cellH + gap)
+    // Cột cuối và hàng cuối khớp sát mép phải/dưới để không thừa pixel lẻ
+    const width = col === cols - 1 ? workArea.width - col * (cellW + gap) : cellW
+    const height = displayRow === visibleRows - 1 ? workArea.height - displayRow * (cellH + gap) : cellH
+    return {
+      left: Math.max(0, left),
+      top: Math.max(0, top),
+      width: Math.max(300, width),
+      height: Math.max(240, height)
+    }
+  }
+
+  // Chế độ thủ công: giữ kích thước browserWinW × browserWinH (tự co lại nếu vượt ô lưới)
+  const cellW = Math.floor((workArea.width - gap * (cols - 1)) / cols)
+  const cellH = Math.floor((workArea.height - gap * (visibleRows - 1)) / visibleRows)
+  const userW = Math.max(300, Math.min(1920, opts.browserWinW || 480))
+  const userH = Math.max(200, Math.min(1080, opts.browserWinH || 320))
+  const winW = Math.min(cellW, userW)
+  const winH = Math.min(cellH, userH)
+  const gridW = winW * cols + gap * (cols - 1)
+  const gridH = winH * visibleRows + gap * (visibleRows - 1)
+  const offsetX = workArea.x + Math.floor((workArea.width - gridW) / 2)
+  const offsetY = workArea.y + Math.floor((workArea.height - gridH) / 2)
+  return {
+    left: Math.max(0, offsetX + col * (winW + gap)),
+    top: Math.max(0, offsetY + displayRow * (winH + gap)),
+    width: winW,
+    height: winH
+  }
+}
+
 async function doArrangeOpenContexts(): Promise<void> {
-  // Chạy ẩn thì không có cửa sổ để sắp xếp
-  if (currentHeadless) return
   const settings = getSettings()
+  // Dùng trực tiếp cài đặt hiện tại thay vì biến currentHeadless (vì getCheckpointBrowser không gọi getBrowser)
+  const effectiveHeadless = settings.manualCaptcha ? false : settings.headless
+  if (effectiveHeadless) return
   // Nếu tắt "Tự xếp lại" → không auto arrange (user tự di chuyển)
   // NHƯNG nếu force (user bấm "Sắp xếp ngay") hoặc đang retry thì vẫn xếp
   if (!settings.browserAutoArrange && !forceArrange && !arrangeRetryTimer) {
@@ -638,17 +762,6 @@ async function doArrangeOpenContexts(): Promise<void> {
     return
   }
 
-  const cols = Math.max(1, Math.min(10, settings.browserCols || 3))
-  const rows = Math.max(1, Math.min(10, settings.browserRows || 2))
-  const gap = Math.max(2, Math.min(50, settings.browserGap || 4))
-  // Chrome window decoration: title bar (~30px) + borders (~2px each side)
-  // Dùng offset để bù viền → nội dung Facebook vừa khít ô lưới
-  const CHROME_TITLE_BAR = 30
-  const CHROME_SIDE_BORDER = 2
-  const CHROME_BOTTOM_BORDER = 2
-  const chromeOffsetX = CHROME_SIDE_BORDER * 2 // trái + phải
-  const chromeOffsetY = CHROME_TITLE_BAR + CHROME_BOTTOM_BORDER // trên + dưới
-
   const pages: Page[] = []
   for (const ctx of contexts) {
     const page = ctx.pages().find((p) => !p.isClosed())
@@ -662,65 +775,11 @@ async function doArrangeOpenContexts(): Promise<void> {
   let allPlaced = true
   try {
     const { workArea } = screen.getPrimaryDisplay()
-    // rows = số hàng TỐI ĐA hiển thị trên màn hình
-    // Nếu nhiều cửa sổ hơn → chồng lên lớp dưới (không đè mép)
-    const visibleRows = Math.min(rows, Math.ceil(pages.length / cols))
-
-    // Kích thước THỰC TẾ của vùng nội dung trong 1 ô lưới (trừ viền Chrome)
-    const cellW = Math.floor((workArea.width - gap * (cols - 1)) / cols) - chromeOffsetX
-    const cellH = Math.floor((workArea.height - gap * (visibleRows - 1)) / visibleRows) - chromeOffsetY
-
-    // Kích thước người dùng muốn (browserWinW × browserWinH) — coi đây là kích thước nội dung mong muốn
-    const userW = Math.max(300, Math.min(1920, settings.browserWinW || 480)) - chromeOffsetX
-    const userH = Math.max(200, Math.min(1080, settings.browserWinH || 320)) - chromeOffsetY
-
-    // Tính toán kích thước THỰC: lấy MIN(giá trị lưới, giá trị người dùng) để không bị cắt
-    // Đồng thời giữ tỷ lệ khung hình của người dùng nếu fits trong ô lưới
-    let contentW: number
-    let contentH: number
-    if (userW <= cellW && userH <= cellH) {
-      // Kích thước người dùng vừa trong ô lưới → dùng đúng kích thước đó
-      contentW = userW
-      contentH = userH
-    } else if (userW <= cellW) {
-      // Rộng vừa nhưng cao quá → giảm cao theo tỷ lệ, giữ nguyên rộng
-      const scale = cellH / userH
-      contentW = Math.min(userW, Math.floor(userW * scale))
-      contentH = cellH
-    } else if (userH <= cellH) {
-      // Cao vừa nhưng rộng quá → giảm rộng theo tỷ lệ, giữ nguyên cao
-      const scale = cellW / userW
-      contentW = cellW
-      contentH = Math.min(userH, Math.floor(userH * scale))
-    } else {
-      // Cả hai đều quá → scale cả hai theo tỷ lệ nhỏ nhất
-      const scale = Math.min(cellW / userW, cellH / userH)
-      contentW = Math.floor(userW * scale)
-      contentH = Math.floor(userH * scale)
-    }
-
-    const winW = contentW + chromeOffsetX
-    const winH = contentH + chromeOffsetY
-
-    // Căn giữa lưới trên màn hình
-    const gridW = contentW * cols + gap * (cols - 1)
-    const gridH = contentH * visibleRows + gap * (visibleRows - 1)
-    const offsetX = workArea.x + Math.floor((workArea.width - gridW) / 2)
-    const offsetY = workArea.y + Math.floor((workArea.height - gridH) / 2)
-    // Đặt vị trí TẤT CẢ cửa sổ song song — tránh sequential 14 windows × 400ms = 5.6s
+    // Đặt vị trí TẤT CẢ cửa sổ song song theo thứ tự lần lượt (0 → cột 1, 1 → cột 2, 2 → cột 3...)
     const results = await Promise.allSettled(
       pages.map((page, i) => {
-        const col = i % cols
-        const row = Math.floor(i / cols)
-        const displayRow = Math.min(row, visibleRows - 1)
-        const x = offsetX + col * (contentW + gap) - CHROME_SIDE_BORDER
-        const y = offsetY + displayRow * (contentH + gap) - CHROME_TITLE_BAR
-        return setWindowBounds(page, {
-          left: Math.max(0, x),
-          top: Math.max(0, y),
-          width: winW,
-          height: winH
-        })
+        const bounds = computeBrowserGridBounds(workArea, i, pages.length, settings)
+        return setWindowBounds(page, bounds)
       })
     )
     allPlaced = results.every((r) => r.status === 'fulfilled' && r.value === true)
@@ -765,17 +824,19 @@ async function setWindowBounds(
   // Thử tối đa 4 lần với delay tăng dần — windows mới mở cần thời gian để CDP sẵn sàng
   const delays = [300, 600, 1000, 1500]
   for (let attempt = 0; attempt < delays.length; attempt++) {
+    let cdp: Awaited<ReturnType<BrowserContext['newCDPSession']>> | null = null
     try {
-      const cdp = await page.context().newCDPSession(page)
+      cdp = await page.context().newCDPSession(page)
       const { windowId } = (await cdp.send('Browser.getWindowForTarget')) as { windowId: number }
       await cdp.send('Browser.setWindowBounds', {
         windowId,
         bounds: { ...bounds, windowState: 'normal' }
       })
-      await cdp.detach()
       return true
     } catch {
       if (attempt < delays.length - 1) await new Promise((r) => setTimeout(r, delays[attempt]))
+    } finally {
+      await cdp?.detach().catch(() => undefined)
     }
   }
   return false
@@ -784,7 +845,7 @@ async function setWindowBounds(
 const LAUNCH_ARGS = [
   '--disable-blink-features=AutomationControlled',
   '--disable-infobars',
-  '--no-sandbox',
+  ...LINUX_SANDBOX_ARGS,
   '--disable-dev-shm-usage',
   // Camera ảo — để tự quay video selfie khi giải checkpoint 282 xác minh danh tính
   '--use-fake-device-for-media-stream',
@@ -807,88 +868,100 @@ const LAUNCH_ARGS = [
 
 /** Lấy (và tạo nếu cần) một trình duyệt dùng chung. */
 export function getBrowser(): Promise<Browser> {
-  if (browser) return Promise.resolve(browser)
+  if (browser && browser.isConnected()) return Promise.resolve(browser)
+  if (browser && !browser.isConnected()) {
+    browser = null
+  }
   if (browserPromise) return browserPromise
 
   browserPromise = (async () => {
-    const settings = getSettings()
-    // Khi bật "Chờ xác minh thủ công" thì bắt buộc hiện cửa sổ trình duyệt (để người dùng giải CAPTCHA)
-    const headless = settings.manualCaptcha ? false : settings.headless
-    currentHeadless = headless
-    const launchOpts = {
-      headless,
-      args: LAUNCH_ARGS,
-      timeout: 60000
-    } as const
-    let lastErr: unknown = null
-    let autoDownloadError: string | null = null
     try {
-      // 1) Google Chrome — Playwright tự tìm qua registry/đường dẫn chuẩn
+      const settings = getSettings()
+      // Khi bật "Chờ xác minh thủ công" thì bắt buộc hiện cửa sổ trình duyệt (để người dùng giải CAPTCHA)
+      const headless = settings.manualCaptcha ? false : settings.headless
+      currentHeadless = headless
+      const launchOpts = {
+        headless,
+        args: LAUNCH_ARGS,
+        timeout: 60000
+      } as const
+      let lastErr: unknown = null
+      let autoDownloadError: string | null = null
       try {
-        browser = await chromium.launch({ ...launchOpts, channel: 'chrome' })
-      } catch (err) {
-        lastErr = err
-      }
-      // 2) Chrome cài ở vị trí tùy chỉnh — tự phát hiện rồi mở trực tiếp bằng executablePath
-      if (!browser) {
-        const chromePath = findChromeExecutable()
-        if (chromePath) {
-          try {
-            browser = await chromium.launch({ ...launchOpts, executablePath: chromePath })
-          } catch (err) {
-            lastErr = err
-          }
-        }
-      }
-      // 3) Microsoft Edge (mọi máy Windows đều có sẵn)
-      if (!browser) {
+        // 1) Google Chrome — Playwright tự tìm qua registry/đường dẫn chuẩn
         try {
-          browser = await chromium.launch({ ...launchOpts, channel: 'msedge' })
+          browser = await chromium.launch({ ...launchOpts, channel: 'chrome' })
+          currentBrowserLabel = 'Google Chrome'
         } catch (err) {
           lastErr = err
         }
-      }
-      // 4) Không có Chrome/Edge → nếu bật "Tự tải Chromium" thì tải rồi dùng Chromium kèm sẵn (chỉ thử 1 lần/phiên)
-      if (!browser && settings.autoDownloadBrowser) {
-        const res = await tryAutoDownloadBundledBrowser()
-        if (res.ok) {
+        // 2) Chrome cài ở vị trí tùy chỉnh — tự phát hiện rồi mở trực tiếp bằng executablePath
+        if (!browser) {
+          const chromePath = findChromeExecutable()
+          if (chromePath) {
+            try {
+              browser = await chromium.launch({ ...launchOpts, executablePath: chromePath })
+              currentBrowserLabel = 'Google Chrome (tùy chỉnh)'
+            } catch (err) {
+              lastErr = err
+            }
+          }
+        }
+        // 3) Microsoft Edge (mọi máy Windows đều có sẵn)
+        if (!browser) {
           try {
-            browser = await chromium.launch(launchOpts)
+            browser = await chromium.launch({ ...launchOpts, channel: 'msedge' })
+            currentBrowserLabel = 'Microsoft Edge'
           } catch (err) {
             lastErr = err
           }
-        } else if (res.message) {
-          autoDownloadError = res.message
         }
+        // 4) Không có Chrome/Edge → nếu bật "Tự tải Chromium" thì tải rồi dùng Chromium kèm sẵn (chỉ thử 1 lần/phiên)
+        if (!browser && settings.autoDownloadBrowser) {
+          const res = await tryAutoDownloadBundledBrowser()
+          if (res.ok) {
+            try {
+              browser = await chromium.launch(launchOpts)
+              currentBrowserLabel = 'Chromium bundled'
+            } catch (err) {
+              lastErr = err
+            }
+          } else if (res.message) {
+            autoDownloadError = res.message
+          }
+        }
+      } catch (err) {
+        lastErr = err
       }
+      if (!browser) {
+        const msg = lastErr instanceof Error ? lastErr.message : String(lastErr)
+        const downloadPart = autoDownloadError ? ` Tự tải Chromium thất bại: ${autoDownloadError}` : ''
+        throw new Error(
+          `Không thể khởi động trình duyệt. BinCare ưu tiên Google Chrome — nếu máy không có Chrome/Edge, hãy bật "Tự tải Chromium" trong Cài đặt hoặc cài Google Chrome (https://www.google.com/chrome/).${downloadPart} Chi tiết: ${msg}`
+        )
+      }
+      const currentBrowser = browser
+      currentBrowser.on('disconnected', () => {
+        // CHỈ reset khi đây vẫn là trình duyệt hiện tại — nếu một trình duyệt mới đã được khởi động
+        // (ví dụ ngay sau khi đóng chủ động để đổi chế độ ẩn/hiện), không được xóa tham chiếu của nó
+        if (browser !== currentBrowser) return
+        browser = null
+        browserPromise = null
+        currentHeadless = true
+        // Trình duyệt thoát thì mọi context đều đóng — xóa sạch danh sách đang giữ mở
+        openContexts.clear()
+        allContexts.clear()
+        if (arrangeRetryTimer) {
+          clearTimeout(arrangeRetryTimer)
+          arrangeRetryTimer = null
+        }
+        notifyOpenContextsChange()
+      })
+      return browser
     } catch (err) {
-      lastErr = err
-    }
-    if (!browser) {
-      const msg = lastErr instanceof Error ? lastErr.message : String(lastErr)
-      const downloadPart = autoDownloadError ? ` Tự tải Chromium thất bại: ${autoDownloadError}` : ''
-      throw new Error(
-        `Không thể khởi động trình duyệt. BinCare ưu tiên Google Chrome — nếu máy không có Chrome/Edge, hãy bật "Tự tải Chromium" trong Cài đặt hoặc cài Google Chrome (https://www.google.com/chrome/).${downloadPart} Chi tiết: ${msg}`
-      )
-    }
-    const currentBrowser = browser
-    currentBrowser.on('disconnected', () => {
-      // CHỈ reset khi đây vẫn là trình duyệt hiện tại — nếu một trình duyệt mới đã được khởi động
-      // (ví dụ ngay sau khi đóng chủ động để đổi chế độ ẩn/hiện), không được xóa tham chiếu của nó
-      if (browser !== currentBrowser) return
-      browser = null
       browserPromise = null
-      currentHeadless = true
-      // Trình duyệt thoát thì mọi context đều đóng — xóa sạch danh sách đang giữ mở
-      openContexts.clear()
-      allContexts.clear()
-      if (arrangeRetryTimer) {
-        clearTimeout(arrangeRetryTimer)
-        arrangeRetryTimer = null
-      }
-      notifyOpenContextsChange()
-    })
-    return browser
+      throw err
+    }
   })()
 
   return browserPromise
@@ -922,8 +995,7 @@ let active = 0
 const waiters: Array<() => void> = []
 
 export async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
-  const limit = Math.max(1, getSettings().concurrency)
-  if (active >= limit) {
+  while (active >= Math.max(1, getSettings().concurrency)) {
     await new Promise<void>((resolve) => waiters.push(resolve))
   }
   active += 1
@@ -958,75 +1030,253 @@ function cookieToPlaywright(c: CookieItem): {
   }
 }
 
-/** Tạo một browser context riêng cho tài khoản (kèm cookie + proxy nếu có).
- *  QUAN TRỌNG: mọi cửa sổ trình duyệt của acc ĐỀU phải ra internet bằng đúng proxy đã gán (tránh bị
- *  Facebook quét khi nhiều acc dùng chung IP). Nếu caller không truyền proxy thì tự động lấy từ
- *  account.proxyId — đây là nơi duy nhất tạo context nên chỉ cần chốt ở đây là đủ. */
+/**
+ * Giải quyết proxy bắt buộc cho tài khoản theo nguyên tắc fail-closed:
+ * - Nếu acc đã gán `proxyId` nhưng proxy không còn tồn tại trong store hoặc đang ở trạng thái `fail` → throw lỗi, KHÔNG fallback ra IP thật.
+ * - Nếu bật cài đặt `requireProxy` mà acc chưa gán proxy hợp lệ → throw lỗi, KHÔNG kết nối trực tiếp.
+ */
+export function resolveAccountProxy(account: Account, proxy?: ProxyInfo | null): ProxyInfo | null {
+  const resolved = proxy ?? (account.proxyId ? getProxy(account.proxyId) ?? null : null)
+  const settings = getSettings()
+
+  if (account.proxyId && (!resolved || !resolved.host)) {
+    throw new Error(`[${account.name}] Proxy đã gán không tồn tại hoặc không hợp lệ — đã chặn kết nối để tránh dùng IP thật`)
+  }
+  if (settings.requireProxy && (!resolved || !resolved.host)) {
+    throw new Error(`[${account.name}] Đang bật "Bắt buộc dùng Proxy" nhưng tài khoản chưa được gán proxy — hãy gán proxy trước khi chạy`)
+  }
+  if (resolved && resolved.status === 'fail' && settings.requireProxy) {
+    throw new Error(`[${account.name}] Proxy ${resolved.host}:${resolved.port} đang ở trạng thái Lỗi — đã chặn kết nối để tránh rò rỉ IP thật`)
+  }
+  return resolved && resolved.host ? resolved : null
+}
+
+/** Mở persistent context gắn thư mục `profileDir` (và nạp extension "Get Token Cookie" nếu yêu cầu).
+ *  Trả về null nếu không thể khởi động (caller sẽ fallback về context thường). */
+async function launchPersistentProfileContext(
+  contextOptions: BrowserContextOptions,
+  opts: { profileDir: string; cleanupOnClose: boolean; useCookieExtension?: boolean }
+): Promise<{ ctx: BrowserContext; browserLabel: string; extensionLoaded: boolean } | null> {
+  const extDir = opts.useCookieExtension ? await ensureCookieExtension() : null
+
+  const settings = getSettings()
+  const headless = settings.manualCaptcha ? false : settings.headless
+  currentHeadless = headless
+
+  // Mở sẵn đúng vị trí & kích thước ô lưới kế tiếp (cột 1 → 2 → 3 trên 1 hàng) để cửa sổ không nhảy vị trí
+  const windowGeomArgs: string[] = []
+  if (!headless) {
+    try {
+      const { workArea } = screen.getPrimaryDisplay()
+      const slotIdx = allContexts.size
+      const bounds = computeBrowserGridBounds(
+        workArea,
+        slotIdx,
+        Math.max(slotIdx + 1, settings.browserCols || 3),
+        settings
+      )
+      windowGeomArgs.push(`--window-position=${bounds.left},${bounds.top}`, `--window-size=${bounds.width},${bounds.height}`)
+    } catch {
+      // ignore if screen API unavailable
+    }
+  }
+
+  const launchArgs = extDir
+    ? [
+        ...LAUNCH_ARGS.filter((a) => a !== '--disable-extensions'),
+        `--disable-extensions-except=${extDir}`,
+        `--load-extension=${extDir}`,
+        ...windowGeomArgs,
+        ...(headless ? ['--headless=new'] : [])
+      ]
+    : [...LAUNCH_ARGS, ...windowGeomArgs, ...(headless ? ['--headless=new'] : [])]
+
+  mkdirSync(opts.profileDir, { recursive: true })
+
+  const baseLaunch = {
+    ...contextOptions,
+    headless,
+    args: launchArgs,
+    timeout: 60000
+  }
+
+  // Khi cần nạp extension, ưu tiên Chromium bundled (luôn hỗ trợ --load-extension kể cả khi Chrome 137+ tắt flag này)
+  const attempts: Array<{ label: string; run: () => Promise<BrowserContext> }> = []
+  if (extDir && getBrowserStatus().bundledReady) {
+    attempts.push({ label: 'Chromium bundled', run: () => chromium.launchPersistentContext(opts.profileDir, baseLaunch) })
+  }
+  attempts.push({ label: 'Google Chrome', run: () => chromium.launchPersistentContext(opts.profileDir, { ...baseLaunch, channel: 'chrome' }) })
+  const chromePath = findChromeExecutable()
+  if (chromePath) {
+    attempts.push({
+      label: 'Google Chrome (tùy chỉnh)',
+      run: () => chromium.launchPersistentContext(opts.profileDir, { ...baseLaunch, executablePath: chromePath })
+    })
+  }
+  attempts.push({ label: 'Microsoft Edge', run: () => chromium.launchPersistentContext(opts.profileDir, { ...baseLaunch, channel: 'msedge' }) })
+  if (getBrowserStatus().bundledReady && !extDir) {
+    attempts.push({ label: 'Chromium bundled', run: () => chromium.launchPersistentContext(opts.profileDir, baseLaunch) })
+  } else if (!getBrowserStatus().bundledReady && settings.autoDownloadBrowser) {
+    attempts.push({
+      label: 'Chromium bundled',
+      run: async () => {
+        const res = await tryAutoDownloadBundledBrowser()
+        if (!res.ok) throw new Error(res.message || 'Không tải được Chromium')
+        return chromium.launchPersistentContext(opts.profileDir, baseLaunch)
+      }
+    })
+  }
+
+  for (const attempt of attempts) {
+    try {
+      const ctx = await attempt.run()
+      if (opts.cleanupOnClose) {
+        ctx.on('close', () => {
+          try {
+            rmSync(opts.profileDir, { recursive: true, force: true })
+          } catch {
+            // bỏ qua lỗi xóa thư mục tạm
+          }
+        })
+      }
+      return { ctx, browserLabel: attempt.label, extensionLoaded: Boolean(extDir) }
+    } catch {
+      // thử trình duyệt tiếp theo
+    }
+  }
+
+  if (opts.cleanupOnClose) {
+    try {
+      rmSync(opts.profileDir, { recursive: true, force: true })
+    } catch {
+      // ignore
+    }
+  }
+  return null
+}
+
+/** Tạo một browser context riêng cho tài khoản (kèm profile cố định + fingerprint.json + proxy fail-closed). */
 export async function openContext(
   account: Account,
   proxy?: ProxyInfo | null,
-  opts?: { skipCookies?: boolean; checkpoint?: boolean }
+  opts?: { skipCookies?: boolean; checkpoint?: boolean; useCookieExtension?: boolean }
 ): Promise<BrowserContext> {
-  const b = opts?.checkpoint ? await getCheckpointBrowser() : await getBrowser()
-  const contextOptions: BrowserContextOptions = {}
-  // Tự lấy proxy từ proxyId của acc nếu caller không truyền (kể cả truyền null) — đảm bảo KHÔNG BAO
-  // GIỜ lọt ra IP thật. Lưu ý: không thể "tắt proxy" bằng cách truyền null khi acc đã gán proxy —
-  // đây là cố ý, để chắc chắn acc luôn ra internet bằng đúng proxy đã gán.
-  const resolvedProxy = proxy ?? (account.proxyId ? getProxy(account.proxyId) ?? null : null)
-  if (resolvedProxy && resolvedProxy.host) {
+  // Kiểm tra chính sách proxy TRƯỚC khi khởi động trình duyệt
+  const resolvedProxy = resolveAccountProxy(account, proxy)
+  const settings = getSettings()
+
+  // Chặn tuyệt đối fallback sang Chromium/Google Chrome khi đang khóa chế độ Camoufox
+  // (ngoại lệ duy nhất: luồng giải Checkpoint 282 cũ cần Chromium bundled có camera ảo --use-fake-device-for-media-stream)
+  const targetEngine = pickEngineForAccount(settings.browserEngine ?? 'camoufox', account)
+  if (targetEngine === 'camoufox' && !opts?.checkpoint) {
+    throw new Error(
+      `[${account.name}] Đang bật chế độ luôn dùng Camoufox — đã chặn mở Google Chrome/Chromium`
+    )
+  }
+  const engineNote = opts?.checkpoint
+    ? 'Chromium Checkpoint 282 (camera ảo)'
+    : `Chromium (cài đặt: ${settings.browserEngine ?? 'chromium'})`
+
+  // Lấy hoặc tạo cố định profiles/<uid>/browser_data + profiles/<uid>/fingerprint.json (khớp hệ điều hành host)
+  if (settings.clearBrowserData) {
+    clearAccountBrowserData(account)
+  }
+  const { paths, fingerprint: fp, reused } = getOrCreateAccountProfile(account)
+
+  const contextOptions: BrowserContextOptions = {
+    userAgent: fp.userAgent,
+    locale: fp.locale,
+    timezoneId: fp.timezone,
+    permissions: ['camera', 'microphone'],
+    // Khi hiện cửa sổ, đặt viewport: null để giao diện Facebook tự co giãn vừa khít từng ô lưới (3 cửa sổ/1 hàng)
+    ...(settings.manualCaptcha || !settings.headless ? { viewport: null } : {})
+  }
+  if (resolvedProxy) {
     const auth = resolvedProxy.username ? { username: resolvedProxy.username, password: resolvedProxy.password } : undefined
     contextOptions.proxy = {
       server: `${resolvedProxy.protocol}://${resolvedProxy.host}:${resolvedProxy.port}`,
       ...(auth ?? {})
     }
   }
-  // Cấp quyền camera/mic cho context — cần để trang xác minh danh tính có thể quay video selfie
-  contextOptions.permissions = ['camera', 'microphone']
-  const ctx = await b.newContext(contextOptions)
-  addLog('info', `[${account.name}] Context đã mở — proxy: ${resolvedProxy ? `${resolvedProxy.protocol}://${resolvedProxy.host}:${resolvedProxy.port}` : 'không dùng proxy'} | stealth: ON`)
 
-  // ===== Anti-detect: inject stealth script vào mọi context =====
-  // Che các đặc trưng fingerprint mà Facebook dùng để nhận diện automation:
-  // navigator.webdriver, chrome object, plugins, languages, screen, WebGL vendor/renderer
+  let ctx: BrowserContext | null = null
+  let usedBrowserLabel = opts?.checkpoint ? 'Chromium checkpoint (camera ảo)' : currentBrowserLabel
+  let usedProfileMode = 'Context tiêu chuẩn (tạm)'
+  let usedExtension = false
+
+  const wantPersistent = !opts?.checkpoint && (settings.persistentProfiles || opts?.useCookieExtension)
+  if (wantPersistent) {
+    const useFixedProfileDir = settings.persistentProfiles && !opts?.skipCookies
+    if (useFixedProfileDir) {
+      // Đóng cửa sổ cũ cùng acc (nếu có) trước khi mở lại browser_data cố định để tránh xung đột SingletonLock
+      closeExistingOpenContext(account.id)
+      const launched = await launchPersistentProfileContext(contextOptions, {
+        profileDir: paths.browserDataDir,
+        cleanupOnClose: false,
+        useCookieExtension: opts?.useCookieExtension
+      })
+      if (launched) {
+        ctx = launched.ctx
+        usedBrowserLabel = launched.browserLabel
+        usedExtension = launched.extensionLoaded
+        usedProfileMode = `Cố định (profiles/${paths.key}/browser_data)`
+      }
+    }
+    // Nếu không dùng fixed dir (ví dụ đăng nhập mật khẩu mới với skipCookies=true) hoặc fixed dir đang bị lock → dùng profile tạm
+    if (!ctx && opts?.useCookieExtension) {
+      const tempDir = join(
+        app.getPath('userData'),
+        'ext-profiles',
+        `${paths.key}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+      )
+      const launched = await launchPersistentProfileContext(contextOptions, {
+        profileDir: tempDir,
+        cleanupOnClose: true,
+        useCookieExtension: true
+      })
+      if (launched) {
+        ctx = launched.ctx
+        usedBrowserLabel = launched.browserLabel
+        usedExtension = launched.extensionLoaded
+        usedProfileMode = 'Profile tạm (ext-profiles)'
+      }
+    }
+  }
+  if (!ctx) {
+    const b = opts?.checkpoint ? await getCheckpointBrowser() : await getBrowser()
+    if (opts?.checkpoint) {
+      currentHeadless = settings.manualCaptcha ? false : settings.headless
+    }
+    ctx = await b.newContext(contextOptions)
+    usedBrowserLabel = opts?.checkpoint ? 'Chromium checkpoint (camera ảo)' : currentBrowserLabel
+  }
+
+  const proxyDesc = resolvedProxy ? `${resolvedProxy.protocol}://${resolvedProxy.host}:${resolvedProxy.port}` : 'Trực tiếp (không proxy)'
+  const displayMode = currentHeadless ? 'Chạy ẩn (headless)' : 'Hiện cửa sổ'
+  const extDesc = usedExtension ? 'Get Token Cookie' : 'Không'
+  const fpDesc = `${reused ? 'Nạp lại cũ' : 'Tạo mới'} (${fp.screen.w}×${fp.screen.h}, ${fp.platform}, os=${fp.os}, seed=${fp.seed})`
+
+  addLog(
+    'info',
+    `[${account.name}] 🌐 Đang dùng: ${usedBrowserLabel} [${engineNote}] | ${displayMode} | Profile: ${usedProfileMode} | Fingerprint: ${fpDesc} | Extension: ${extDesc} | Proxy: ${proxyDesc}`,
+    account.id,
+    account.name
+  )
+
+  // Inject stealth script + thông số thiết bị cố định từ fingerprint.json
   await ctx.addInitScript(STEALTH_SCRIPT)
 
-  // ===== Anti-detect nâng cao: fingerprint ngẫu nhiên mỗi context =====
-  // Mỗi account có viewport, screen, timezone, user agent khác nhau → tránh bị Facebook detect
-  // cùng 1 fingerprint từ nhiều acc-opening cùng lúc
-  const fingerprints = [
-    { w: 1366, h: 768, tz: 'Asia/Ho_Chi_Minh', ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36', vendor: 'Google Inc.' },
-    { w: 1920, h: 1080, tz: 'Asia/Ho_Chi_Minh', ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36', vendor: 'Google Inc.' },
-    { w: 1440, h: 900, tz: 'Asia/Ho_Chi_Minh', ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36', vendor: 'Google Inc.' },
-    { w: 1280, h: 720, tz: 'Asia/Ho_Chi_Minh', ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36', vendor: 'Google Inc.' },
-    { w: 1536, h: 864, tz: 'Asia/Ho_Chi_Minh', ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36', vendor: 'Google Inc.' },
-    { w: 1280, h: 800, tz: 'Asia/Ho_Chi_Minh', ua: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.1 Safari/605.1.15', vendor: 'Apple Computer, Inc.' },
-    { w: 1600, h: 900, tz: 'Asia/Ho_Chi_Minh', ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/118.0.0.0 Safari/537.36', vendor: 'Google Inc.' },
-    { w: 1366, h: 768, tz: 'Asia/Ho_Chi_Minh', ua: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36', vendor: 'Google Inc.' }
-  ]
-  const fp = fingerprints[Math.floor(Math.random() * fingerprints.length)]
   await ctx.addInitScript(`(() => {
-    // Override screen properties
-    Object.defineProperty(screen, 'width', { get: () => ${fp.w}, configurable: true })
-    Object.defineProperty(screen, 'height', { get: () => ${fp.h}, configurable: true })
-    Object.defineProperty(screen, 'availWidth', { get: () => ${fp.w}, configurable: true })
-    Object.defineProperty(screen, 'availHeight', { get: () => ${fp.h - 40}, configurable: true })
+    Object.defineProperty(screen, 'width', { get: () => ${fp.screen.w}, configurable: true })
+    Object.defineProperty(screen, 'height', { get: () => ${fp.screen.h}, configurable: true })
+    Object.defineProperty(screen, 'availWidth', { get: () => ${fp.screen.w}, configurable: true })
+    Object.defineProperty(screen, 'availHeight', { get: () => ${fp.screen.h - 40}, configurable: true })
     Object.defineProperty(screen, 'colorDepth', { get: () => 24, configurable: true })
     Object.defineProperty(screen, 'pixelDepth', { get: () => 24, configurable: true })
-    // Override navigator properties
-    Object.defineProperty(navigator, 'userAgent', { get: () => '${fp.ua}', configurable: true })
     Object.defineProperty(navigator, 'vendor', { get: () => '${fp.vendor}', configurable: true })
-    Object.defineProperty(navigator, 'platform', { get: () => 'Win32', configurable: true })
-    // Override devicePixelRatio
-    Object.defineProperty(window, 'devicePixelRatio', { get: () => ${Math.random() > 0.5 ? 1.5 : 1}, configurable: true })
-    // Override timezone
-    const origResolvedOptions = Intl.DateTimeFormat.prototype.resolvedOptions;
-    Intl.DateTimeFormat.prototype.resolvedOptions = function() {
-      const result = origResolvedOptions.call(this);
-      result.timeZone = '${fp.tz}';
-      return result;
-    };
+    Object.defineProperty(navigator, 'platform', { get: () => '${fp.platform}', configurable: true })
+    Object.defineProperty(window, 'devicePixelRatio', { get: () => ${fp.dpr}, configurable: true })
   })()`)
-  addLog('info', `[${account.name}] Fingerprint ngẫu nhiên: ${fp.w}x${fp.h}, ${fp.tz}, ${fp.vendor}`)
 
   // Checkpoint: inject fake video stream có "mặt người" qua canvas
   // Flag --use-fake-device-for-media-stream chỉ tạo màn hình đen → Facebook không chấp nhận.
