@@ -6,6 +6,7 @@ import { flushSave, initStore, onStoreChange } from './store'
 import { pushSnapshot, registerIpc } from './ipc'
 import { stopAllJobs } from './automation/scheduler'
 import { closeAllOpenContexts, closeCheckpointBrowser, requestStopAll } from './automation/browser'
+import { ensureCamoufoxReady } from './automation/camoufoxAdapter'
 
 function createWindow(): void {
   // Không mở cửa sổ to hơn màn hình làm việc — cửa sổ to hơn màn hình (màn hình nhỏ 1366x768/1280x720
@@ -68,6 +69,9 @@ if (!gotLock) {
     onStoreChange(() => pushSnapshot())
 
     createWindow()
+
+    // Tự động kiểm tra và tải sẵn Python 3.12 + Camoufox + GeoIP ở nền (không chặn giao diện)
+    void ensureCamoufoxReady().catch(() => undefined)
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()

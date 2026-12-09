@@ -4,7 +4,7 @@
 
 import { app, screen } from 'electron'
 import { execFile, spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 import { addLog, getSettings } from '../store'
@@ -54,6 +54,7 @@ function getPythonCandidates(): string[] {
     const localAppData = process.env.LOCALAPPDATA || ''
     const programFiles = process.env.ProgramFiles || 'C:\\Program Files'
     const venvBins = [
+      join(userData, 'python-runtime', 'python.exe'),
       join(userData, 'venv', 'Scripts', 'python.exe'),
       join(cwd, '.venv', 'Scripts', 'python.exe'),
       join(appPath, '.venv', 'Scripts', 'python.exe'),
@@ -164,44 +165,119 @@ function getRequirementsPath(): string {
   return candidates[0]
 }
 
+const WIN_PYTHON_EMBED_URL = 'https://www.python.org/ftp/python/3.12.9/python-3.12.9-embed-amd64.zip'
+const GET_PIP_URL = 'https://bootstrap.pypa.io/get-pip.py'
+
+async function downloadToFile(url: string, destPath: string): Promise<void> {
+  const res = await fetch(url, { redirect: 'follow' })
+  if (!res.ok) {
+    throw new Error(`Tải ${url} thất bại (HTTP ${res.status})`)
+  }
+  const buf = Buffer.from(await res.arrayBuffer())
+  writeFileSync(destPath, buf)
+}
+
+/** Tự tải & giải nén Python 3.12 nhúng (không cần quyền Admin, không cần người dùng cài thủ công) vào %APPDATA%/BinCare/python-runtime. */
+async function ensureWindowsEmbeddedPython(env: NodeJS.ProcessEnv): Promise<string> {
+  const runtimeDir = join(app.getPath('userData'), 'python-runtime')
+  const pyExe = join(runtimeDir, 'python.exe')
+  const pipExe = join(runtimeDir, 'Scripts', 'pip.exe')
+
+  if (!existsSync(pyExe)) {
+    mkdirSync(runtimeDir, { recursive: true })
+    const zipPath = join(app.getPath('userData'), 'python-3.12.9-embed-amd64.zip')
+    addLog('info', '[Camoufox] Máy chưa có Python 3.11+ — đang tự động tải Python 3.12 (~11 MB)...')
+    await downloadToFile(WIN_PYTHON_EMBED_URL, zipPath)
+    await execFileAsync(
+      'powershell.exe',
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        `Expand-Archive -LiteralPath '${zipPath.replace(/'/g, "''")}' -DestinationPath '${runtimeDir.replace(/'/g, "''")}' -Force`
+      ],
+      { timeout: 120_000, windowsHide: true, env }
+    )
+    try {
+      unlinkSync(zipPath)
+    } catch {
+      // ignore
+    }
+    // Bật `import site` và `Lib\site-packages` trong python312._pth để pip & các gói hoạt động đầy đủ
+    const pthPath = join(runtimeDir, 'python312._pth')
+    writeFileSync(pthPath, 'python312.zip\n.\nLib\\site-packages\nimport site\n', 'utf8')
+  }
+
+  if (!existsSync(pipExe)) {
+    const getPipPath = join(runtimeDir, 'get-pip.py')
+    addLog('info', '[Camoufox] Đang tự động cài đặt pip cho Python 3.12...')
+    await downloadToFile(GET_PIP_URL, getPipPath)
+    await execFileAsync(pyExe, [getPipPath, '--no-warn-script-location'], {
+      timeout: 240_000,
+      windowsHide: true,
+      env
+    })
+    try {
+      unlinkSync(getPipPath)
+    } catch {
+      // ignore
+    }
+  }
+
+  return pyExe
+}
+
 let bootstrapPromise: Promise<CamoufoxStatus> | null = null
 
 /**
- * Tự động cài đặt môi trường ảo `%APPDATA%/BinCare/venv` + `camoufox[geoip]` + `camoufox fetch`
- * ở lần chạy đầu tiên khi máy đã có Python 3.11+ nhưng chưa cài gói Camoufox (đặc biệt hữu ích cho bản .exe Windows).
+ * Tự động tải và cài đặt ĐẦY ĐỦ mọi thành phần còn thiếu (Python 3.12 nhúng trên Windows, pip,
+ * camoufox[geoip], playwright, pyotp, httpx[socks] và nhân trình duyệt Camoufox + GeoIP)
+ * mà không cần người dùng tải thủ công bất kỳ thứ gì.
  */
 export async function ensureCamoufoxReady(): Promise<CamoufoxStatus> {
   const current = await getCamoufoxStatus()
   if (current.available) return current
-  if (!current.pythonSupported || !current.pythonBin) return current
+  if (process.platform !== 'win32' && (!current.pythonSupported || !current.pythonBin)) {
+    return current
+  }
   if (bootstrapPromise) return bootstrapPromise
 
   bootstrapPromise = (async () => {
-    const venvDir = join(app.getPath('userData'), 'venv')
-    const venvPython =
-      process.platform === 'win32' ? join(venvDir, 'Scripts', 'python.exe') : join(venvDir, 'bin', 'python')
     const reqPath = getRequirementsPath()
-    const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+    const env: NodeJS.ProcessEnv = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
 
     try {
-      addLog('info', '[Camoufox] Lần đầu chạy: đang tự động cài đặt môi trường Python + Camoufox (1–3 phút)...')
-      if (!existsSync(venvPython)) {
-        await execFileAsync(current.pythonBin!, ['-m', 'venv', venvDir], { timeout: 120_000, windowsHide: true, env })
+      let targetPython: string
+      if (process.platform === 'win32' && (!current.pythonSupported || !current.pythonBin)) {
+        targetPython = await ensureWindowsEmbeddedPython(env)
+      } else {
+        const venvDir = join(app.getPath('userData'), 'venv')
+        const venvPython =
+          process.platform === 'win32' ? join(venvDir, 'Scripts', 'python.exe') : join(venvDir, 'bin', 'python')
+        addLog('info', '[Camoufox] Lần đầu chạy: đang tự động tạo môi trường Python + cài Camoufox (1–3 phút)...')
+        if (!existsSync(venvPython)) {
+          await execFileAsync(current.pythonBin!, ['-m', 'venv', venvDir], { timeout: 120_000, windowsHide: true, env })
+        }
+        targetPython = venvPython
       }
+
+      addLog('info', '[Camoufox] Đang tự động cài thư viện (camoufox[geoip], playwright, pyotp, httpx)...')
       const pipArgs = existsSync(reqPath)
-        ? ['-m', 'pip', 'install', '--upgrade', '-r', reqPath]
-        : ['-m', 'pip', 'install', '--upgrade', 'camoufox[geoip]', 'playwright', 'pyotp', 'httpx[socks]']
-      await execFileAsync(venvPython, pipArgs, { timeout: 600_000, windowsHide: true, env })
-      addLog('info', '[Camoufox] Đang tải nhân trình duyệt Camoufox + GeoIP...')
-      await execFileAsync(venvPython, ['-m', 'camoufox', 'fetch'], { timeout: 600_000, windowsHide: true, env })
+        ? ['-m', 'pip', 'install', '--upgrade', '--no-warn-script-location', '-r', reqPath]
+        : ['-m', 'pip', 'install', '--upgrade', '--no-warn-script-location', 'camoufox[geoip]', 'playwright', 'pyotp', 'httpx[socks]']
+      await execFileAsync(targetPython, pipArgs, { timeout: 600_000, windowsHide: true, env })
+
+      addLog('info', '[Camoufox] Đang tự động tải nhân trình duyệt Camoufox + GeoIP + fpgen...')
+      await execFileAsync(targetPython, ['-m', 'camoufox', 'fetch'], { timeout: 600_000, windowsHide: true, env })
+
       const refreshed = await getCamoufoxStatus(true)
       if (refreshed.available) {
-        addLog('success', `[Camoufox] Đã tự động cài đặt xong Camoufox (Python ${refreshed.pythonVersion})!`)
+        addLog('success', `[Camoufox] Đã tự động cài đặt hoàn tất (Python ${refreshed.pythonVersion}) — sẵn sàng chạy!`)
       }
       return refreshed
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
-      addLog('error', `[Camoufox] Tự động cài đặt thất bại: ${msg.slice(0, 200)}`)
+      addLog('error', `[Camoufox] Tự động cài đặt thất bại: ${msg.slice(0, 240)}`)
       return getCamoufoxStatus(true)
     } finally {
       bootstrapPromise = null
@@ -238,7 +314,7 @@ export async function runCamoufoxSession(
   }
 ): Promise<CamoufoxRunResult> {
   let status = await getCamoufoxStatus()
-  if (!status.available && status.pythonSupported && status.pythonBin) {
+  if (!status.available) {
     status = await ensureCamoufoxReady()
   }
   if (!status.available || !status.pythonBin) {

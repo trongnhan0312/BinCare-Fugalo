@@ -1299,7 +1299,7 @@ export async function runAction(opts: RunActionOptions): Promise<ActionResult> {
     // Luôn chạy qua CamoufoxEngine khi engine = camoufox (chặn fallback sang Chromium)
     if (pickEngineForAccount(settings.browserEngine ?? 'camoufox', opts.account) === 'camoufox') {
       let camouStatus = await getCamoufoxStatus()
-      if (!camouStatus.available && camouStatus.pythonSupported) {
+      if (!camouStatus.available) {
         camouStatus = await ensureCamoufoxReady()
       }
       if (!camouStatus.available) {

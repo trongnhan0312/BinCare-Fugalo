@@ -1156,7 +1156,7 @@ export async function loginAccount(
   const targetEngine = pickEngineForAccount(settings.browserEngine ?? 'camoufox', account)
   if (targetEngine === 'camoufox') {
     let cfStatus = await getCamoufoxStatus()
-    if (!cfStatus.available && cfStatus.pythonSupported) {
+    if (!cfStatus.available) {
       cfStatus = await ensureCamoufoxReady()
     }
     if (!cfStatus.available) {
