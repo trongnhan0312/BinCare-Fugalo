@@ -52,19 +52,27 @@ function getPythonCandidates(): string[] {
 
   if (process.platform === 'win32') {
     const localAppData = process.env.LOCALAPPDATA || ''
+    const programFiles = process.env.ProgramFiles || 'C:\\Program Files'
     const venvBins = [
+      join(userData, 'venv', 'Scripts', 'python.exe'),
       join(cwd, '.venv', 'Scripts', 'python.exe'),
       join(appPath, '.venv', 'Scripts', 'python.exe'),
-      join(resPath, '.venv', 'Scripts', 'python.exe'),
-      join(userData, 'venv', 'Scripts', 'python.exe')
+      join(resPath, '.venv', 'Scripts', 'python.exe')
     ]
-    const knownWinPythons = localAppData
-      ? [
-          join(localAppData, 'Programs', 'Python', 'Python312', 'python.exe'),
-          join(localAppData, 'Programs', 'Python', 'Python313', 'python.exe'),
-          join(localAppData, 'Programs', 'Python', 'Python311', 'python.exe')
-        ]
-      : []
+    const knownWinPythons = [
+      ...(localAppData
+        ? [
+            join(localAppData, 'Programs', 'Python', 'Python312', 'python.exe'),
+            join(localAppData, 'Programs', 'Python', 'Python313', 'python.exe'),
+            join(localAppData, 'Programs', 'Python', 'Python311', 'python.exe')
+          ]
+        : []),
+      join(programFiles, 'Python312', 'python.exe'),
+      join(programFiles, 'Python313', 'python.exe'),
+      join(programFiles, 'Python311', 'python.exe'),
+      'C:\\Python312\\python.exe',
+      'C:\\Python311\\python.exe'
+    ]
     const existing = [...venvBins, ...knownWinPythons].filter((p) => existsSync(p))
     return [...new Set([...existing, 'python', 'py', 'python3'])]
   }
@@ -144,6 +152,65 @@ export async function getCamoufoxStatus(force = false): Promise<CamoufoxStatus> 
   return cachedStatus
 }
 
+function getRequirementsPath(): string {
+  const candidates = [
+    join(process.cwd(), 'requirements.txt'),
+    join(app.getAppPath(), 'requirements.txt'),
+    join(process.resourcesPath || '', 'requirements.txt')
+  ]
+  for (const p of candidates) {
+    if (existsSync(p)) return p
+  }
+  return candidates[0]
+}
+
+let bootstrapPromise: Promise<CamoufoxStatus> | null = null
+
+/**
+ * Tự động cài đặt môi trường ảo `%APPDATA%/BinCare/venv` + `camoufox[geoip]` + `camoufox fetch`
+ * ở lần chạy đầu tiên khi máy đã có Python 3.11+ nhưng chưa cài gói Camoufox (đặc biệt hữu ích cho bản .exe Windows).
+ */
+export async function ensureCamoufoxReady(): Promise<CamoufoxStatus> {
+  const current = await getCamoufoxStatus()
+  if (current.available) return current
+  if (!current.pythonSupported || !current.pythonBin) return current
+  if (bootstrapPromise) return bootstrapPromise
+
+  bootstrapPromise = (async () => {
+    const venvDir = join(app.getPath('userData'), 'venv')
+    const venvPython =
+      process.platform === 'win32' ? join(venvDir, 'Scripts', 'python.exe') : join(venvDir, 'bin', 'python')
+    const reqPath = getRequirementsPath()
+    const env = { ...process.env, PYTHONIOENCODING: 'utf-8', PYTHONUTF8: '1' }
+
+    try {
+      addLog('info', '[Camoufox] Lần đầu chạy: đang tự động cài đặt môi trường Python + Camoufox (1–3 phút)...')
+      if (!existsSync(venvPython)) {
+        await execFileAsync(current.pythonBin!, ['-m', 'venv', venvDir], { timeout: 120_000, windowsHide: true, env })
+      }
+      const pipArgs = existsSync(reqPath)
+        ? ['-m', 'pip', 'install', '--upgrade', '-r', reqPath]
+        : ['-m', 'pip', 'install', '--upgrade', 'camoufox[geoip]', 'playwright', 'pyotp', 'httpx[socks]']
+      await execFileAsync(venvPython, pipArgs, { timeout: 600_000, windowsHide: true, env })
+      addLog('info', '[Camoufox] Đang tải nhân trình duyệt Camoufox + GeoIP...')
+      await execFileAsync(venvPython, ['-m', 'camoufox', 'fetch'], { timeout: 600_000, windowsHide: true, env })
+      const refreshed = await getCamoufoxStatus(true)
+      if (refreshed.available) {
+        addLog('success', `[Camoufox] Đã tự động cài đặt xong Camoufox (Python ${refreshed.pythonVersion})!`)
+      }
+      return refreshed
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      addLog('error', `[Camoufox] Tự động cài đặt thất bại: ${msg.slice(0, 200)}`)
+      return getCamoufoxStatus(true)
+    } finally {
+      bootstrapPromise = null
+    }
+  })()
+
+  return bootstrapPromise
+}
+
 export interface CamoufoxRunResult {
   ok: boolean
   status?: string
@@ -170,12 +237,15 @@ export async function runCamoufoxSession(
     timeoutMs?: number
   }
 ): Promise<CamoufoxRunResult> {
-  const status = await getCamoufoxStatus()
+  let status = await getCamoufoxStatus()
+  if (!status.available && status.pythonSupported && status.pythonBin) {
+    status = await ensureCamoufoxReady()
+  }
   if (!status.available || !status.pythonBin) {
     return {
       ok: false,
       message:
-        'Chưa cài đặt Camoufox (cần Python 3.11+ và chạy: pip install -U "camoufox[geoip]" && python3 -m camoufox fetch)'
+        'Chưa cài đặt Python 3.11+ / Camoufox. Hãy cài Python 3.12 (tích "Add python.exe to PATH") rồi chạy lại BinCare hoặc chạy setup-camoufox-win.bat'
     }
   }
 

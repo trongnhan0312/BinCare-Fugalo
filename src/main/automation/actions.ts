@@ -4,7 +4,7 @@ import type { APIRequestContext, BrowserContext, Page } from 'playwright-core'
 import { request as playwrightRequest } from 'playwright-core'
 import { randInt, sleep } from '../utils'
 import { isStopRequested, openContext, resolveAccountProxy, safeCloseContext, withSlot } from './browser'
-import { getCamoufoxStatus, runCamoufoxSession } from './camoufoxAdapter'
+import { ensureCamoufoxReady, getCamoufoxStatus, runCamoufoxSession } from './camoufoxAdapter'
 import { pickEngineForAccount } from './profileStore'
 import { cookiesToItems, syncAccountInfo } from './profile'
 import { addLog, getAccount, getProxy, getSettings, upsertAccount } from '../store'
@@ -1298,7 +1298,10 @@ export async function runAction(opts: RunActionOptions): Promise<ActionResult> {
     const settings = getSettings()
     // Luôn chạy qua CamoufoxEngine khi engine = camoufox (chặn fallback sang Chromium)
     if (pickEngineForAccount(settings.browserEngine ?? 'camoufox', opts.account) === 'camoufox') {
-      const camouStatus = await getCamoufoxStatus()
+      let camouStatus = await getCamoufoxStatus()
+      if (!camouStatus.available && camouStatus.pythonSupported) {
+        camouStatus = await ensureCamoufoxReady()
+      }
       if (!camouStatus.available) {
         const errMsg = `Chế độ luôn dùng Camoufox nhưng chưa sẵn sàng (Python=${camouStatus.pythonVersion ?? 'none'}) — đã chặn fallback sang Chromium`
         return { ok: false, detail: errMsg, error: errMsg }

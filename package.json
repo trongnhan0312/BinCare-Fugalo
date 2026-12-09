@@ -77,15 +77,19 @@
       "mirror": "https://npmmirror.com/mirrors/electron/"
     },
     "win": {
+      "signAndEditExecutable": false,
       "target": [
         {
-          "target": "nsis",
+          "target": "portable",
           "arch": [
             "x64"
           ]
         }
       ],
       "icon": "build/icon.ico"
+    },
+    "portable": {
+      "artifactName": "BinCare.exe"
     },
     "mac": {
       "target": [

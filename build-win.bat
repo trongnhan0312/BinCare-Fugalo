@@ -18,16 +18,25 @@ echo building app with electron-vite... >> "%LOG%"
 call npm run build >> "%LOG%" 2>&1
 if errorlevel 1 goto fail
 
-echo packaging installer with electron-builder... >> "%LOG%"
-call npx electron-builder --win nsis >> "%LOG%" 2>&1
+echo packaging standalone BinCare.exe with electron-builder... >> "%LOG%"
+call npx electron-builder --win portable >> "%LOG%" 2>&1
 if errorlevel 1 goto fail
+
+where go >nul 2>nul
+if not errorlevel 1 (
+  echo building Update.exe with Go... >> "%LOG%"
+  pushd updater
+  set GOOS=windows
+  set GOARCH=amd64
+  go build -ldflags="-s -w" -o ..\dist\Update.exe . >> "%LOG%" 2>&1
+  popd
+)
 
 echo.
 echo ============================================================
-echo  DONE! Installer created:  dist\BinCare Setup 1.0.0.exe
-echo.
-echo  Copy that .exe file to any Windows PC (64-bit) and install.
-echo  Users do NOT need Node.js - only the .exe.
+echo  DONE! Files created:
+echo    - dist\BinCare.exe  (bam vao la chay ngay)
+echo    - dist\Update.exe   (bam vao de tu dong cap nhat ban moi)
 echo ============================================================
 echo.
 pause

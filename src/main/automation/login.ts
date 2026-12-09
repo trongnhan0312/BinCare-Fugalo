@@ -15,7 +15,7 @@ import {
   withSlot
 } from './browser'
 import { detectCheckpointType, detectState } from './actions'
-import { getCamoufoxStatus, runCamoufoxSession } from './camoufoxAdapter'
+import { ensureCamoufoxReady, getCamoufoxStatus, runCamoufoxSession } from './camoufoxAdapter'
 import { extractCookieViaExtension, importCookieViaExtension } from './cookieExtension'
 import { cookiesToItems, syncAccountInfo, withTimeout } from './profile'
 import { pickEngineForAccount } from './profileStore'
@@ -1155,7 +1155,10 @@ export async function loginAccount(
   const settings = getSettings()
   const targetEngine = pickEngineForAccount(settings.browserEngine ?? 'camoufox', account)
   if (targetEngine === 'camoufox') {
-    const cfStatus = await getCamoufoxStatus()
+    let cfStatus = await getCamoufoxStatus()
+    if (!cfStatus.available && cfStatus.pythonSupported) {
+      cfStatus = await ensureCamoufoxReady()
+    }
     if (!cfStatus.available) {
       const errMsg = `Chế độ luôn dùng Camoufox nhưng chưa sẵn sàng (Python=${cfStatus.pythonVersion ?? 'none'}) — đã chặn fallback sang Chromium`
       addLog('error', `[${account.name}] ${errMsg}`, account.id, account.name)
